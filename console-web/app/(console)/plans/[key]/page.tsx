@@ -4,8 +4,9 @@ import * as React from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
 import { toast } from "sonner"
-import { AlertTriangle, ArrowLeft, BadgeIndianRupee, Blocks, ChevronLeft, ChevronRight, Eye, Gauge } from "lucide-react"
+import { AlertTriangle, ArrowLeft, BadgeIndianRupee, Blocks, ChevronLeft, ChevronRight, Eye, Gauge, Sparkles } from "lucide-react"
 import { MODULES } from "@contracts/modules"
+import { AI_FEATURES, AI_QUALITIES } from "@contracts/ai"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -34,8 +35,10 @@ const LIMITS: { key: keyof Limits; label: string; nullable?: boolean; min: numbe
   { key: "items", label: "Items", nullable: true, min: 1, hint: "Empty = no limit" },
   { key: "invoicesPerMonth", label: "Invoices a month", nullable: true, min: 1, hint: "Empty = no limit" },
   { key: "storageMb", label: "Storage (MB)", min: 100, hint: "1024 MB = 1 GB" },
-  { key: "aiCredits", label: "AI credits a month", min: 0 },
 ]
+
+const FEATURE_TEXT: Record<string, string> = { assistant: "Ask AHEAD", capture: "Document capture", search: "Smart search", voice: "Voice", insights: "Daily digest", drafting: "Writing help" }
+const QUALITY_TEXT: Record<string, string> = { free: "Free (free models only)", economy: "Economy", balanced: "Balanced", best: "Best" }
 const rupees = (p: number | null) => (p == null ? "" : String(p / 100))
 interface Impact { businesses: number; removed: string[]; added: string[]; overUsers: { id: string; name: string }[] }
 
@@ -54,6 +57,7 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
     name: plan.name, tagline: plan.tagline, monthly: rupees(plan.monthlyPaise), yearly: rupees(plan.yearlyPaise), isPublic: plan.isPublic, active: plan.active,
     limits: Object.fromEntries(LIMITS.map((l) => [l.key, plan.limits[l.key] == null ? "" : String(plan.limits[l.key])])) as Record<keyof Limits, string>,
     modules: [...plan.modules].sort(),
+    ai: { credits: String(plan.ai?.creditsPerMonth ?? 0), features: [...(plan.ai?.features ?? [])].sort(), qualities: [...(plan.ai?.qualities ?? ["economy"])].sort(), byok: !!plan.ai?.byok },
   }), [plan])
   const [f, setF] = React.useState(start)
   const [errors, setErrors] = React.useState<Record<string, string>>({})
@@ -62,7 +66,8 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
   const [busy, setBusy] = React.useState(false)
   const priced = plan.monthlyPaise != null && !plan.isFree
   const dirty = JSON.stringify(f) !== JSON.stringify(start)
-  const limitsOut = () => Object.fromEntries(LIMITS.map((l) => [l.key, f.limits[l.key] === "" ? null : Number(f.limits[l.key])]))
+  const limitsOut = () => ({ ...Object.fromEntries(LIMITS.map((l) => [l.key, f.limits[l.key] === "" ? null : Number(f.limits[l.key])])), aiCredits: Number(f.ai.credits) || 0 })
+  const aiChanged = JSON.stringify(f.ai) !== JSON.stringify(start.ai)
   const reachChanged = JSON.stringify(f.modules) !== JSON.stringify(start.modules) || JSON.stringify(f.limits) !== JSON.stringify(start.limits)
 
   // The impact follows the edits, a moment after typing stops
@@ -85,10 +90,12 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
     if (priced && !(Number(f.monthly) > 0)) e.monthlyPaise = "Enter the monthly price"
     if (priced && !(Number(f.yearly) > 0)) e.yearlyPaise = "Enter the yearly price"
     for (const l of LIMITS) if (!(l.nullable && f.limits[l.key] === "") && !(Number(f.limits[l.key]) >= l.min)) e[`limits.${l.key}`] = l.nullable ? `At least ${l.min}, or empty` : `At least ${l.min}`
+    if (f.ai.credits === "" || !(Number(f.ai.credits) >= 0)) e["ai.credits"] = "Enter 0 or more"
+    if (!f.ai.qualities.length) e["ai.qualities"] = "Pick at least one level"
     setErrors(e)
     const first = Object.keys(e)[0]
     if (first) {
-      setAt(first.startsWith("limits.") ? 1 : 0)
+      setAt(first.startsWith("limits.") ? 1 : first.startsWith("ai.") ? 3 : 0)
       return
     }
     setBusy(true)
@@ -97,8 +104,9 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
         name: f.name.trim(), tagline: f.tagline.trim(), isPublic: f.isPublic, active: f.active,
         ...(priced ? { monthlyPaise: Math.round(Number(f.monthly) * 100), yearlyPaise: Math.round(Number(f.yearly) * 100) } : {}),
         ...(reachChanged ? { limits: limitsOut(), modules: f.modules } : {}),
+        ...(aiChanged ? { ai: { creditsPerMonth: Number(f.ai.credits), features: f.ai.features, qualities: f.ai.qualities, byok: f.ai.byok } } : {}),
       })
-      toast.success(`${f.name.trim()} saved${reachChanged && impact?.businesses ? `; ${impact.businesses} business${impact.businesses === 1 ? "" : "es"} get the change now` : ""}`)
+      toast.success(`${f.name.trim()} saved${(reachChanged || aiChanged) && plan.businesses ? `; ${plan.businesses} business${plan.businesses === 1 ? "" : "es"} get the change now` : ""}`)
       onSaved()
     } catch (x) {
       if (x instanceof ApiError && Object.keys(x.fields).length) setErrors(x.fields)
@@ -114,6 +122,7 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
     { key: "price", label: "Name & price", icon: BadgeIndianRupee },
     { key: "limits", label: "Limits", icon: Gauge },
     { key: "modules", label: "Modules", icon: Blocks },
+    { key: "ai", label: "AI", icon: Sparkles },
     { key: "visibility", label: "Visibility", icon: Eye },
   ]
   const current = steps[at].key
@@ -177,6 +186,47 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
             </div>
           )}
 
+          {current === "ai" && (
+            <div className="grid gap-5">
+              <Field label="AI credits a month" required hint="1 credit = ₹0.10 to the customer · about 1 Economy question" error={errors["ai.credits"]}>
+                <NumberStepper value={f.ai.credits} onChange={(v) => setF((x) => ({ ...x, ai: { ...x.ai, credits: v } }))} min={0} aria-label="AI credits a month" />
+              </Field>
+              <div className="grid gap-2">
+                <span className="text-sm font-medium">Features</span>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {AI_FEATURES.map((k) => {
+                    const on = f.ai.features.includes(k)
+                    return (
+                      <label key={k} className={cn("flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm", on ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50")}>
+                        <Checkbox checked={on} onCheckedChange={(v) => setF((x) => ({ ...x, ai: { ...x.ai, features: (v ? [...x.ai.features, k] : x.ai.features.filter((m) => m !== k)).sort() } }))} />
+                        {FEATURE_TEXT[k]}
+                      </label>
+                    )
+                  })}
+                </div>
+              </div>
+              <div className="grid gap-2">
+                <span className="text-sm font-medium">Quality levels</span>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  {AI_QUALITIES.map((k) => {
+                    const on = f.ai.qualities.includes(k)
+                    return (
+                      <label key={k} className={cn("flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm", on ? "border-primary/40 bg-primary/5" : "hover:bg-muted/50")}>
+                        <Checkbox checked={on} onCheckedChange={(v) => setF((x) => ({ ...x, ai: { ...x.ai, qualities: (v ? [...x.ai.qualities, k] : x.ai.qualities.filter((m) => m !== k)).sort() } }))} />
+                        {QUALITY_TEXT[k]}
+                      </label>
+                    )
+                  })}
+                </div>
+                {errors["ai.qualities"] && <p className="text-xs text-destructive">{errors["ai.qualities"]}</p>}
+              </div>
+              <SettingRow title="Business may use its own AI key" description="Their calls then use no AHEAD credits. Enterprise only for now.">
+                <Switch checked={f.ai.byok} onCheckedChange={(v) => setF((x) => ({ ...x, ai: { ...x.ai, byok: v } }))} aria-label="Own AI key" />
+              </SettingRow>
+              {!f.modules.includes("ai") && <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><AlertTriangle className="mt-0.5 size-4 shrink-0" /> The AI module is not ticked under Modules, so none of this opens.</p>}
+            </div>
+          )}
+
           {current === "visibility" && (
             <div className="grid">
               <SettingRow title="On sale" description="Shown on the website and on the ERP’s plan page"><Switch checked={f.isPublic} onCheckedChange={(v) => setF((x) => ({ ...x, isPublic: v }))} aria-label="On sale" /></SettingRow>
@@ -193,7 +243,7 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
         <aside className="grid gap-5 xl:sticky xl:top-20">
           <Section title="Impact" description="What saving does to businesses on this plan">
             {!reachChanged ? (
-              <p className="text-sm text-muted-foreground">{dirty ? "Name, price or visibility only: nothing changes for businesses until they renew." : "Change the limits or modules to see who it reaches."}</p>
+              <p className="text-sm text-muted-foreground">{aiChanged ? `${plan.businesses ?? 0} business${plan.businesses === 1 ? "" : "es"} get the new AI allowance within seconds.` : dirty ? "Name, price or visibility only: nothing changes for businesses until they renew." : "Change the limits, modules or AI to see who it reaches."}</p>
             ) : !impact ? (
               <PageLoading />
             ) : (
@@ -219,6 +269,7 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
               <li className="flex justify-between"><span className="text-muted-foreground">Users</span><span className="tabular-nums">{f.limits.users || "—"}</span></li>
               <li className="flex justify-between"><span className="text-muted-foreground">Branches</span><span className="tabular-nums">{f.limits.branches || "—"}</span></li>
               <li className="flex justify-between"><span className="text-muted-foreground">Invoices a month</span><span className="tabular-nums">{f.limits.invoicesPerMonth || "No limit"}</span></li>
+              <li className="flex justify-between"><span className="text-muted-foreground">AI credits a month</span><span className="tabular-nums">{Number(f.ai.credits || 0).toLocaleString("en-IN")}</span></li>
               <li className="flex justify-between"><span className="text-muted-foreground">Modules</span><span className="tabular-nums">{f.modules.length} of {MODULES.length}</span></li>
             </ul>
           </Section>

@@ -4,7 +4,7 @@ import { MODULES } from '@contracts/modules';
 import type { PlanLimits } from '@contracts/plans';
 
 /** Usage limits during the trial (every module is open) */
-const TRIAL_LIMITS: PlanLimits = { users: 15, branches: 3, contacts: null, items: null, invoicesPerMonth: null, storageMb: 5120, aiCredits: 0 };
+const TRIAL_LIMITS: PlanLimits = { users: 15, branches: 3, contacts: null, items: null, invoicesPerMonth: null, storageMb: 5120, aiCredits: 5000 };
 
 // Reference data the Console starts with: pricing option A (approved 29 Oct 2026) and the
 // settings the team can change later. Only missing rows are added, so Console edits are kept.
@@ -16,19 +16,23 @@ const CORE = ['crm', 'catalog', 'billing', 'tasks', 'sales', 'inventory', 'finan
 const PLANS: Prisma.PlanCreateInput[] = [
   {
     key: 'free', name: 'Free', tagline: 'CRM, products, billing and tasks — free forever', monthlyPaise: 0, yearlyPaise: 0, isFree: true, sortOrder: 1,
-    limits: { users: 2, branches: 1, contacts: 1000, items: 500, invoicesPerMonth: 100, storageMb: 1024, aiCredits: 0 }, modules: FREE_TIER,
+    limits: { users: 2, branches: 1, contacts: 1000, items: 500, invoicesPerMonth: 100, storageMb: 1024, aiCredits: 50 }, modules: FREE_TIER,
+    ai: { creditsPerMonth: 50, features: ['assistant', 'search'], qualities: ['free'], byok: false },
   },
   {
     key: 'standard', name: 'Standard', tagline: 'Everything a small business runs on, with stock', monthlyPaise: 99_900, yearlyPaise: 999_000, sortOrder: 2,
-    limits: { users: 5, branches: 1, contacts: 10_000, items: 5000, invoicesPerMonth: null, storageMb: 5120, aiCredits: 0 }, modules: CORE,
+    limits: { users: 5, branches: 1, contacts: 10_000, items: 5000, invoicesPerMonth: null, storageMb: 5120, aiCredits: 1000 }, modules: [...CORE, 'ai', 'automation'],
+    ai: { creditsPerMonth: 1000, features: ['assistant', 'search', 'capture', 'drafting'], qualities: ['economy', 'balanced'], byok: false },
   },
   {
     key: 'professional', name: 'Professional', tagline: 'For growing teams: HR, customer service and automation', monthlyPaise: 249_900, yearlyPaise: 2_499_000, isTrial: true, sortOrder: 3,
-    limits: { users: 15, branches: 3, contacts: null, items: null, invoicesPerMonth: null, storageMb: 20_480, aiCredits: 0 }, modules: [...CORE, 'hr', 'support'],
+    limits: { users: 15, branches: 3, contacts: null, items: null, invoicesPerMonth: null, storageMb: 20_480, aiCredits: 5000 }, modules: [...CORE, 'hr', 'support', 'ai', 'automation'],
+    ai: { creditsPerMonth: 5000, features: ['assistant', 'capture', 'search', 'voice', 'insights', 'drafting'], qualities: ['economy', 'balanced', 'best'], byok: false },
   },
   {
     key: 'enterprise', name: 'Enterprise', tagline: 'Any users and branches, every module including AI — quoted by AHEAD', monthlyPaise: null, yearlyPaise: null, sortOrder: 4,
-    limits: { users: 50, branches: 50, contacts: null, items: null, invoicesPerMonth: null, storageMb: 512_000, aiCredits: 5000 }, modules: MODULES.map((m) => m.key),
+    limits: { users: 50, branches: 50, contacts: null, items: null, invoicesPerMonth: null, storageMb: 512_000, aiCredits: 20_000 }, modules: MODULES.map((m) => m.key),
+    ai: { creditsPerMonth: 20_000, features: ['assistant', 'capture', 'search', 'voice', 'insights', 'drafting'], qualities: ['economy', 'balanced', 'best'], byok: true },
   },
 ];
 

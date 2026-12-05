@@ -13,6 +13,7 @@ import { getSetting } from '../system/settings';
 import { issueLicence } from '../licences/service';
 import { closeBusiness, reopenBusiness, trialEnd, type Actor } from '../businesses/service';
 import { OrderInput, createOrder, previewOrder, sendPaymentLink } from '../billing/service';
+import { currentRouting } from '../ai/routes';
 
 // What an ERP installation asks of the Console (docs/architecture/console-erp-split.md): a new
 // self-serve business, plans and coupons for its pages, the owner's Plan & billing, closing and
@@ -190,6 +191,15 @@ const Usage = z.object({
     customers: z.number().int().min(0),
     storageBytes: z.number().int().min(0),
     lastActiveAt: z.string().datetime().nullable(),
+    /** AI use this credit period (ERPs from Dec 2026) */
+    ai: z.object({
+      period: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      credits: z.number().int().min(0),
+      requests: z.number().int().min(0),
+      failed: z.number().int().min(0),
+      costUsd: z.number().min(0),
+      byModel: z.array(z.object({ model: z.string().max(160), credits: z.number().int().min(0), requests: z.number().int().min(0), costUsd: z.number().min(0) })).max(50),
+    }).optional(),
   })).max(5000),
 });
 router.post('/usage', validate(Usage), async (req, res) => {
@@ -202,6 +212,12 @@ router.post('/usage', validate(Usage), async (req, res) => {
     known++;
   }
   res.json({ received: known });
+});
+
+/** The newest signed AI routing config, for an ERP that missed the push */
+router.get('/ai-routing', async (_req, res) => {
+  const row = await currentRouting();
+  res.json({ version: row.version, token: row.token });
 });
 
 router.get('/licences', validate(z.object({ since: z.string().datetime().optional() }), 'query'), async (req, res) => {

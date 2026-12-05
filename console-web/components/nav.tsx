@@ -1,6 +1,6 @@
 "use client"
 
-import { Activity, BarChart3, TicketPercent, CalendarClock, FileText, Wallet, Blocks, Building2, ClipboardCheck, CreditCard, Handshake, Inbox, KeyRound, LayoutDashboard, Link2, ReceiptText, Settings2, ShieldCheck, Tags, Users, type LucideIcon } from "lucide-react"
+import { Activity, BarChart3, Sparkles, TicketPercent, CalendarClock, FileText, Wallet, Blocks, Building2, ClipboardCheck, CreditCard, Handshake, Inbox, KeyRound, LayoutDashboard, Link2, ReceiptText, Settings2, ShieldCheck, Tags, Users, type LucideIcon } from "lucide-react"
 import { useAuth } from "@/lib/auth"
 
 // The Console menu per role. Groups and items appear only for the roles that may open them;
@@ -85,6 +85,7 @@ export function useNav(): { groups: NavGroup[]; settings: NavItem | null } {
           { href: "/plans", label: "Plans & pricing", icon: Tags, show: admin },
           { href: "/coupons", label: "Coupons", icon: TicketPercent, show: admin },
           { href: "/modules", label: "Modules", icon: Blocks, show: true },
+          { href: "/ai", label: "AI", icon: Sparkles, show: admin || is("staff") },
         ],
       },
       {

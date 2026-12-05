@@ -2,6 +2,7 @@ import type { SubStatus } from '@prisma/client';
 import { CLOUD_LICENCE_DAYS, LICENCE_VERSION, type LicenceLimits, type LicencePayload, type LicenceTier } from '@contracts/licence';
 import { privateKeyFrom, signLicence } from '@contracts/licenceSigning';
 import { MODULES, MODULE_KEYS, type ModuleKey } from '@contracts/modules';
+import type { LicenceAi } from '@contracts/ai';
 import { env } from '../../config/env';
 import { prisma, type Tx } from '../../kernel/db';
 import { getSetting } from '../system/settings';
@@ -11,7 +12,8 @@ import { getSetting } from '../system/settings';
 
 const FREE_TIER = new Set<string>(MODULES.filter((m) => m.freeTier).map((m) => m.key));
 let key: ReturnType<typeof privateKeyFrom> | null = null;
-const privateKey = () => (key ??= privateKeyFrom(env.LICENCE_PRIVATE_KEY));
+/** The licence signing key; also signs the AI routing config */
+export const privateKey = () => (key ??= privateKeyFrom(env.LICENCE_PRIVATE_KEY));
 
 /** Pure: module tiers from the status, the plan's modules and the switches on top */
 export function tiersFor(status: SubStatus, planModules: string[], isFree: boolean, overrides: { moduleKey: string; state: string }[]): Record<ModuleKey, LicenceTier> {
@@ -42,6 +44,19 @@ export async function limitsFor(status: SubStatus, plan: { limits: unknown; isFr
   return plan.isFree ? l : { ...l, users: l.users + extraUsers };
 }
 
+/** AI on the licence: the trial plan's while trialing, the Free plan's once on Free, else the plan's */
+export async function aiFor(status: SubStatus, plan: { ai: unknown; isFree: boolean }, tx: Tx | typeof prisma = prisma): Promise<LicenceAi> {
+  if (status === 'trialing') {
+    const trial = await tx.plan.findFirst({ where: { isTrial: true }, select: { ai: true } });
+    return (trial?.ai ?? plan.ai) as LicenceAi;
+  }
+  if (status === 'free' || status === 'closed' || status === 'incomplete') {
+    const free = await tx.plan.findFirst({ where: { isFree: true }, select: { ai: true } });
+    return (free?.ai ?? plan.ai) as LicenceAi;
+  }
+  return plan.ai as LicenceAi;
+}
+
 /**
  * Issue a fresh licence for a business and queue it for its ERP. Call inside the transaction that
  * changed the subscription, so the change and its licence commit together.
@@ -53,6 +68,8 @@ export async function issueLicence(tx: Tx, businessId: string) {
   const iat = Math.floor(Date.now() / 1000);
   // Always newer than the last one, even when two are issued in the same second
   const seq = Math.max(iat, (last?.seq ?? 0) + 1);
+  const ai = await aiFor(sub.status, sub.plan, tx);
+  const limits = await limitsFor(sub.status, sub.plan, sub.extraUsers, tx);
   const payload: LicencePayload = {
     iss: 'ahead-console',
     typ: 'ahead-licence',
@@ -63,10 +80,11 @@ export async function issueLicence(tx: Tx, businessId: string) {
     plan: { key: sub.plan.key, name: sub.plan.name },
     status: sub.status,
     modules: tiersFor(sub.status, sub.plan.modules, sub.plan.isFree, overrides),
-    limits: await limitsFor(sub.status, sub.plan, sub.extraUsers, tx),
+    limits: { ...limits, aiCredits: ai.creditsPerMonth },
     trialEndsAt: sub.trialEndsAt?.toISOString() ?? null,
     periodEnd: sub.periodEnd?.toISOString() ?? null,
     graceEndsAt: sub.graceEndsAt?.toISOString() ?? null,
+    ai,
     iat,
     exp: iat + CLOUD_LICENCE_DAYS * 86_400,
   };

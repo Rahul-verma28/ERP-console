@@ -13,6 +13,13 @@ export interface Limits {
   aiCredits: number
 }
 
+export interface PlanAi {
+  creditsPerMonth: number
+  features: string[]
+  qualities: string[]
+  byok: boolean
+}
+
 export interface Plan {
   key: string
   name: string
@@ -21,6 +28,8 @@ export interface Plan {
   yearlyPaise: number | null
   limits: Limits
   modules: string[]
+  /** What the plan allows in AI (signed into each licence) */
+  ai: PlanAi
   isFree: boolean
   isTrial: boolean
   isPublic: boolean

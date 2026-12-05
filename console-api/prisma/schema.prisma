@@ -133,6 +133,8 @@ model Plan {
   yearlyPaise   Int?           @map("yearly_paise")
   /// { users, branches, contacts, items, invoicesPerMonth, storageMb, aiCredits }
   limits        Json
+  /// What the plan allows in AI: { creditsPerMonth, features, qualities, byok } (licence `ai`)
+  ai            Json           @default("{\"creditsPerMonth\":0,\"features\":[],\"qualities\":[\"economy\"],\"byok\":false}")
   /// Module keys open in full on this plan (Free: the free-tier modules, at basic)
   modules       String[]
   isFree        Boolean        @default(false) @map("is_free")
@@ -578,4 +580,17 @@ model ConsoleFile {
 
   @@index([entityType, entityId])
   @@map("console_files")
+}
+
+/// One version of the AI routing config (providers, models, task profiles), signed with the
+/// licence key and sent to every ERP installation. Never edited: a change or a rollback is a new version.
+model AiRouting {
+  version     Int      @id
+  config      Json
+  token       String
+  note        String   @default("")
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  @@map("ai_routings")
 }

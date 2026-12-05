@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { MODULE_KEYS } from '@contracts/modules';
+import { AI_FEATURES, AI_QUALITIES } from '@contracts/ai';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
 import { audit } from '../../kernel/audit';
@@ -50,6 +51,13 @@ const Limits = z.object({
   storageMb: z.number().int().min(100).max(10_000_000),
   aiCredits: z.number().int().min(0),
 });
+/** What the plan allows in AI (signed into the licence as its ai block) */
+const PlanAi = z.object({
+  creditsPerMonth: z.number().int().min(0).max(10_000_000),
+  features: z.array(z.enum(AI_FEATURES)).max(AI_FEATURES.length),
+  qualities: z.array(z.enum(AI_QUALITIES)).min(1, 'Pick at least one quality level').max(AI_QUALITIES.length),
+  byok: z.boolean(),
+});
 const PlanInput = z.object({
   name: z.string().trim().min(2).max(40),
   tagline: z.string().trim().max(120),
@@ -57,6 +65,7 @@ const PlanInput = z.object({
   yearlyPaise: z.number().int().min(0).nullable(),
   limits: Limits,
   modules: z.array(z.enum(MODULE_KEYS)).max(MODULE_KEYS.length),
+  ai: PlanAi,
   isPublic: z.boolean(),
   active: z.boolean(),
 });
@@ -82,9 +91,12 @@ router.put('/plans/:key', allow('admin'), validate(z.object({ key: z.string().re
   const out = await prisma.$transaction(async (tx) => {
     const before = await tx.plan.findUnique({ where: { key } });
     if (!before) throw new AppError('NOT_FOUND', 'Plan not found.');
-    const p = await tx.plan.update({ where: { key }, data: req.body as Prisma.PlanUpdateInput });
-    // Modules or limits changed: every business on the plan gets a licence that says so
-    if (req.body.modules || req.body.limits) {
+    const body = { ...req.body } as Prisma.PlanUpdateInput & { limits?: Record<string, unknown>; ai?: { creditsPerMonth: number } };
+    // limits.aiCredits always mirrors the AI block (older ERPs read only limits)
+    if (body.ai) body.limits = { ...((body.limits ?? before.limits) as Record<string, unknown>), aiCredits: body.ai.creditsPerMonth };
+    const p = await tx.plan.update({ where: { key }, data: body });
+    // Modules, limits or AI changed: every business on the plan gets a licence that says so
+    if (req.body.modules || req.body.limits || req.body.ai) {
       const subs = await tx.subscription.findMany({ where: { planKey: key, status: { notIn: ['closed'] } }, select: { businessId: true } });
       for (const s of subs) await issueLicence(tx, s.businessId);
     }

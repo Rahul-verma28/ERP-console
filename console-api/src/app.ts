@@ -17,6 +17,7 @@ import fileRoutes from './modules/partners/files';
 import provisionRoutes from './modules/provision/routes';
 import insightRoutes from './modules/system/insights';
 import overviewRoutes from './modules/system/overview';
+import aiRoutes from './modules/ai/routes';
 
 export const app = express();
 app.set('trust proxy', 1);
@@ -45,6 +46,7 @@ api.use('/billing', billingRoutes);
 api.use('/partners', partnerRoutes);
 api.use('/applications', applicationRoutes);
 api.use('/files', fileRoutes);
+api.use('/ai', aiRoutes);
 
 app.use('/api/v1', api);
 app.use(notFoundRoute);
