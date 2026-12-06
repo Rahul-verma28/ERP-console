@@ -299,10 +299,11 @@ function ModelDialog({ cfg, editing, onClose, onDone }: { cfg: AiRoutingConfig; 
           ["mayTrain", "May keep prompts", "The provider may keep or learn from what is sent. Paid levels skip it unless the business allows."],
           ["tools", "Can use tools", "Needed by Ask AHEAD"],
           ["vision", "Reads images", "Needed for bill capture"],
+          ["audio", "Hears speech", "Needed for voice questions"],
         ] as const).map(([k, label, hint]) => (
           <label key={k} className="flex items-center justify-between gap-3 py-1.5 text-sm">
             <span><span className="font-medium">{label}</span><span className="block text-xs text-muted-foreground">{hint}</span></span>
-            <Switch checked={m[k]} onCheckedChange={(v) => set({ [k]: v } as Partial<AiModelDef>)} aria-label={label} />
+            <Switch checked={!!m[k]} onCheckedChange={(v) => set({ [k]: v } as Partial<AiModelDef>)} aria-label={label} />
           </label>
         ))}
       </div>
