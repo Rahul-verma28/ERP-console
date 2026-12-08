@@ -111,20 +111,63 @@ export async function logout(req: Request, res: Response) {
 
 // ── Invite and reset links ──
 
+/** What the invite says, by role. The Console's address is on no public page, so this email is
+ *  where vendors and partners learn where to sign in. */
+function inviteWords(role: string, partnerName: string | null): { subject: string; intro: string; there: string } {
+  if (role === 'vendor')
+    return {
+      subject: 'Welcome to AHEAD — set your vendor password',
+      intro: 'Your application to become an AHEAD vendor was approved. Welcome aboard!',
+      there: 'There you will find your own signup link and code to share, and every business that signed up with it.',
+    };
+  if (role === 'partner_owner')
+    return {
+      subject: 'Welcome to AHEAD — set your partner password',
+      intro: `${partnerName ?? 'Your company'} is now an AHEAD partner. Welcome aboard!`,
+      there: "There you add your clients' businesses, choose their plans and see your monthly AHEAD bill.",
+    };
+  if (role === 'partner_staff')
+    return {
+      subject: `You are invited to ${partnerName ?? 'your company'}'s AHEAD partner team`,
+      intro: `You have been added to ${partnerName ?? 'your company'}'s team on AHEAD.`,
+      there: "There you look after your company's client businesses.",
+    };
+  return {
+    subject: 'You are invited to the AHEAD Console',
+    intro: 'You have been added to the AHEAD Console team.',
+    there: role === 'admin' || role === 'staff' ? 'Your role also signs in with a 6-digit code from an authenticator app (Google or Microsoft Authenticator). You set it up the first time you sign in.' : '',
+  };
+}
+
 export async function sendAccountLink(userId: string, purpose: 'invite' | 'reset', by?: string | null) {
-  const user = await prisma.consoleUser.findUniqueOrThrow({ where: { id: userId } });
+  const user = await prisma.consoleUser.findUniqueOrThrow({ where: { id: userId }, include: { partner: { select: { name: true } } } });
   await prisma.accountLink.updateMany({ where: { userId, usedAt: null, expiresAt: { gt: new Date() } }, data: { expiresAt: new Date() } });
   const token = randomToken(24);
   const days = LINK_DAYS[purpose];
   await prisma.accountLink.create({ data: { userId, purpose, tokenHash: pepperedHash(token), expiresAt: new Date(Date.now() + days * 86_400_000) } });
   const url = `${env.CONSOLE_WEB_URL}/set-password/${token}`;
-  await sendEmail(
-    user.email,
-    purpose === 'invite' ? 'You are invited to the AHEAD Console' : 'Reset your AHEAD Console password',
-    purpose === 'invite'
-      ? `Hi ${user.name},\n\nYou have been added to the AHEAD Console. Choose your password here:\n\n${url}\n\nThe link works once, for ${days} days.`
-      : `Hi ${user.name},\n\nChoose a new password here:\n\n${url}\n\nThe link works once, for 24 hours. If you didn't ask for this, ignore this email.`,
-  );
+  const login = `${env.CONSOLE_WEB_URL}/login`;
+  if (purpose === 'invite') {
+    const w = inviteWords(user.role, user.partner?.name ?? null);
+    await sendEmail(
+      user.email,
+      w.subject,
+      [
+        `Hi ${user.name},`,
+        w.intro,
+        `1. Choose your password (the link works once, for ${days} days):\n${url}`,
+        `2. Then sign in here with ${user.email}. Save this address; it is not on our website:\n${login}`,
+        w.there,
+        'AHEAD',
+      ].filter(Boolean).join('\n\n'),
+    );
+  } else {
+    await sendEmail(
+      user.email,
+      'Reset your AHEAD Console password',
+      `Hi ${user.name},\n\nChoose a new password here:\n\n${url}\n\nThe link works once, for 24 hours. If you didn't ask for this, ignore this email.\n\nYou sign in at ${login}\n\nAHEAD`,
+    );
+  }
   await audit({ actorId: by ?? null, action: `auth.${purpose}_sent`, entity: 'console_user', entityId: userId });
   return url;
 }

@@ -14,6 +14,7 @@ import { issueLicence } from '../licences/service';
 import { closeBusiness, reopenBusiness, trialEnd, type Actor } from '../businesses/service';
 import { OrderInput, createOrder, previewOrder, sendPaymentLink } from '../billing/service';
 import { currentRouting } from '../ai/routes';
+import { Apply, receiveApplication } from '../partners/applications';
 
 // What an ERP installation asks of the Console (docs/architecture/console-erp-split.md): a new
 // self-serve business, plans and coupons for its pages, the owner's Plan & billing, closing and
@@ -102,6 +103,8 @@ router.post('/signups', validate(Signup), async (req, res) => {
     await tx.subscription.create({ data: used ? { businessId: id, planKey: freePlan.key, status: 'free' } : { businessId: id, planKey: trialPlan.key, status: 'trialing', trialEndsAt: trialEnd(new Date(), days) } });
     const { licence: l } = await issueLicence(tx, id);
     await audit({ action: 'business.signed_up', entity: 'business', entityId: id, after: { name: b.name, onboardedBy, trial: !used } }, tx);
+    // Their unfinished signup is finished now
+    await tx.signupLead.updateMany({ where: { mobile: b.owner.mobile, completedAt: null }, data: { completedAt: new Date(), businessId: id } });
     return l.token;
   });
   res.status(201).json({ businessId: id, licence, trial: !used });
@@ -111,6 +114,63 @@ router.post('/signups', validate(Signup), async (req, res) => {
 router.post('/signups/:id/confirm', validate(z.object({ id: z.string().uuid() }), 'params'), async (req, res) => {
   await prisma.business.update({ where: { id: String(req.params.id) }, data: { provisionedAt: new Date(), ownerLinkSentAt: null } });
   await prisma.licence.updateMany({ where: { businessId: String(req.params.id), deliveredAt: null }, data: { deliveredAt: new Date() } });
+  res.status(204).end();
+});
+
+// ── Unfinished signups ──
+
+const Lead = z.object({
+  name: z.string().trim().min(1).max(100),
+  email: z.string().trim().email().transform(normaliseEmail),
+  mobile: z.string().trim().transform(normaliseMobile),
+  stage: z.enum(['verified', 'business', 'about', 'needs']),
+  businessName: z.string().trim().max(160).nullish(),
+  gstin: z.string().trim().toUpperCase().max(15).nullish(),
+  stateCode: z.string().regex(/^\d{2}$/).nullish(),
+  businessType: z.string().max(40).nullish(),
+  industry: z.string().trim().max(80).nullish(),
+  teamSize: z.string().max(20).nullish(),
+  branches: z.string().max(20).nullish(),
+  goals: z.array(z.string().max(30)).max(20).optional(),
+  referralCode: z.string().trim().toUpperCase().max(20).nullish(),
+});
+const STAGE_ORDER = ['verified', 'business', 'about', 'needs'];
+
+/**
+ * Someone verified their mobile on the signup page and moved a step: kept (one per mobile) so
+ * sales can call them if they stop. A step back never lowers the stage they reached.
+ */
+/** A "sell AHEAD" application from the website's form, checked and limited by the ERP first */
+router.post('/applications', validate(Apply), async (req, res) => {
+  const { created } = await receiveApplication(req.body as z.infer<typeof Apply>);
+  res.status(created ? 201 : 200).json({ received: true });
+});
+
+router.put('/signup-leads', validate(Lead), async (req, res) => {
+  const l = req.body as z.infer<typeof Lead>;
+  const data = {
+    name: l.name, email: l.email,
+    ...(l.businessName !== undefined && { businessName: l.businessName }),
+    ...(l.gstin !== undefined && { gstin: l.gstin || null }),
+    ...(l.stateCode !== undefined && { stateCode: l.stateCode }),
+    ...(l.businessType !== undefined && { businessType: l.businessType }),
+    ...(l.industry !== undefined && { industry: l.industry }),
+    ...(l.teamSize !== undefined && { teamSize: l.teamSize }),
+    ...(l.branches !== undefined && { branches: l.branches }),
+    ...(l.goals !== undefined && { goals: l.goals }),
+    ...(l.referralCode ? { referralCode: l.referralCode } : {}),
+  };
+  const was = await prisma.signupLead.findUnique({ where: { mobile: l.mobile }, select: { stage: true, completedAt: true } });
+  if (!was) {
+    await prisma.signupLead.create({ data: { ...data, mobile: l.mobile, stage: l.stage, deployment: env.DEPLOYMENT_ID } });
+  } else if (!was.completedAt) {
+    const stage = STAGE_ORDER.indexOf(l.stage) > STAGE_ORDER.indexOf(was.stage) ? l.stage : was.stage;
+    await prisma.signupLead.update({ where: { mobile: l.mobile }, data: { ...data, stage } });
+  } else if (Date.now() - was.completedAt.getTime() > 30 * 60_000) {
+    // Signed up before with this mobile and back again (a second business): a fresh lead.
+    // A late step from the signup that just finished is ignored (the 30 minutes above).
+    await prisma.signupLead.update({ where: { mobile: l.mobile }, data: { ...data, stage: l.stage, status: 'new', note: null, contactedAt: null, contactedById: null, completedAt: null, businessId: null } });
+  }
   res.status(204).end();
 });
 

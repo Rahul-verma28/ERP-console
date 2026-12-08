@@ -1,6 +1,6 @@
 "use client"
 
-import { Activity, BarChart3, Sparkles, TicketPercent, CalendarClock, FileText, Wallet, Blocks, Building2, ClipboardCheck, CreditCard, Handshake, Inbox, KeyRound, LayoutDashboard, Link2, ReceiptText, Settings2, ShieldCheck, Tags, Users, type LucideIcon } from "lucide-react"
+import { Activity, UserRoundPlus, BarChart3, Sparkles, TicketPercent, CalendarClock, FileText, Wallet, Blocks, Building2, ClipboardCheck, CreditCard, Handshake, Inbox, KeyRound, LayoutDashboard, Link2, ReceiptText, Settings2, ShieldCheck, Tags, Users, type LucideIcon } from "lucide-react"
 import { useAuth } from "@/lib/auth"
 
 // The Console menu per role. Groups and items appear only for the roles that may open them;
@@ -49,6 +49,7 @@ export function useNav(): { groups: NavGroup[]; settings: NavItem | null } {
             { href: "/", label: "Overview", icon: LayoutDashboard, show: true },
             { href: "/businesses", label: "My businesses", icon: Building2, show: true },
             { href: "/onboarding", label: "Onboarding", icon: ClipboardCheck, show: true },
+            { href: "/signups", label: "Unfinished signups", icon: UserRoundPlus, show: true },
             { href: "/billing", label: "Orders", icon: CreditCard, show: true },
             { href: "/referral", label: "My link & code", icon: Link2, show: !!me.referralCode },
           ],
@@ -67,6 +68,7 @@ export function useNav(): { groups: NavGroup[]; settings: NavItem | null } {
           { href: "/", label: "Overview", icon: LayoutDashboard, show: true },
           { href: "/businesses", label: "Businesses", icon: Building2, show: true },
           { href: "/onboarding", label: "Onboarding", icon: ClipboardCheck, show: true },
+          { href: "/signups", label: "Unfinished signups", icon: UserRoundPlus, show: true },
           { href: "/partners", label: "Partners", icon: Handshake, show: true },
         ],
       },

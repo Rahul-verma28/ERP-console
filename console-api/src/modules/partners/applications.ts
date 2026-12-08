@@ -1,7 +1,5 @@
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { testing } from '../../config/env';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
 import { audit } from '../../kernel/audit';
@@ -12,11 +10,13 @@ import { allow, requireStaff } from '../../middleware/auth';
 import { sendAccountLink } from '../auth/service';
 import { createPartner } from './service';
 
-// "Sell AHEAD" applications from the website: a vendor gets a Console login to bring in
+// "Sell AHEAD" applications from the AHEAD website: a vendor gets a Console login to bring in
 // businesses; a partner is a company that sells AHEAD to its own clients. Admin decides; a partner
 // needs its KYC papers (PAN, GST certificate or agreement) on file first.
+// The form lives on the ERP website, not here: the ERP checks it, limits it per visitor and sends it
+// as a signed call (provision routes). The Console has no public pages.
 
-const Apply = z.object({
+export const Apply = z.object({
   kind: z.enum(['vendor', 'partner']),
   name: z.string().trim().min(2, 'Enter your name').max(100),
   company: z.string().trim().max(120).nullish(),
@@ -26,25 +26,15 @@ const Apply = z.object({
   stateCode: z.string().regex(/^\d{2}$/).nullish(),
   gstin: z.string().trim().toUpperCase().regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'Enter a valid GSTIN').nullish().or(z.literal('').transform(() => null)),
   message: z.string().trim().max(1000).nullish(),
-  /** A hidden field people never fill; a bot does */
-  website: z.string().max(200).optional(),
 }).refine((a) => a.kind === 'vendor' || !!a.company, { message: 'Enter the company name', path: ['company'] });
 
-// ── Public: the website form ──
-export const publicApplications = Router();
-const limiter = rateLimit({ windowMs: 60 * 60_000, limit: testing ? 10_000 : 5, standardHeaders: true, legacyHeaders: false, message: { error: { code: 'RATE_LIMITED', message: 'Too many applications from here. Try again later.' } } });
-
-publicApplications.post('/applications', limiter, validate(Apply), async (req, res) => {
-  const { website, ...form } = req.body as z.infer<typeof Apply>;
-  // Filled by a bot: thanked as usual, nothing kept
-  if (website) return void res.status(201).json({ received: true });
-  req.body = form;
-  // The same person applying again updates the open application instead of making a second one
-  const open = await prisma.application.findFirst({ where: { email: req.body.email, kind: req.body.kind, status: 'new' } });
-  const row = open ? await prisma.application.update({ where: { id: open.id }, data: req.body }) : await prisma.application.create({ data: req.body });
+/** Keep an application. The same person applying again updates their open one instead of making a second. */
+export async function receiveApplication(form: z.infer<typeof Apply>) {
+  const open = await prisma.application.findFirst({ where: { email: form.email, kind: form.kind, status: 'new' } });
+  const row = open ? await prisma.application.update({ where: { id: open.id }, data: form }) : await prisma.application.create({ data: form });
   await sendEmail(row.email, 'We received your application to sell AHEAD', `Hi ${row.name},\n\nThank you for applying to become an AHEAD ${row.kind}. Our team will call you on ${row.mobile} within two working days.\n\nAHEAD`).catch(() => undefined);
-  res.status(open ? 200 : 201).json({ received: true });
-});
+  return { created: !open };
+}
 
 // ── Admin ──
 const router = Router();

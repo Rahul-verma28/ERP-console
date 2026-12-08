@@ -265,3 +265,30 @@ export interface Renewal {
   partnerBilled: boolean
   renewalOrder: { id: string; totalPaise: number; linkUrl: string | null } | null
 }
+
+/** Someone who verified their mobile on the signup page but has not made the workspace yet */
+export interface SignupLead {
+  id: string
+  name: string
+  email: string
+  mobile: string
+  /** The last signup step they finished */
+  stage: "verified" | "business" | "about" | "needs"
+  businessName: string | null
+  gstin: string | null
+  stateCode: string | null
+  businessType: string | null
+  industry: string | null
+  teamSize: string | null
+  branches: string | null
+  goals: string[]
+  referralCode: string | null
+  status: "new" | "contacted" | "closed"
+  note: string | null
+  contactedBy: string | null
+  contactedAt: string | null
+  businessId: string | null
+  completedAt: string | null
+  createdAt: string
+  updatedAt: string
+}

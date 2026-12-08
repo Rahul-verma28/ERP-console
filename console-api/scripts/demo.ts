@@ -1,5 +1,7 @@
 import 'dotenv/config';
 import { randomBytes } from 'node:crypto';
+import { signedHeaders } from '@contracts/signedCall';
+import { env } from '../src/config/env';
 import { prisma } from '../src/kernel/db';
 import { signAccess } from '../src/kernel/tokens';
 
@@ -11,6 +13,13 @@ import { signAccess } from '../src/kernel/tokens';
 // Development only: refuses to run in production.
 
 const API = `${process.env.DEMO_BASE ?? 'http://127.0.0.1:5101'}/api/v1`;
+/** The website's apply form, as the ERP sends it: a signed call to the Console */
+async function apply(form: Record<string, unknown>) {
+  const url = `${API}/provision/v1/applications`;
+  const body = JSON.stringify(form);
+  const r = await fetch(url, { method: 'POST', headers: signedHeaders(env.PROVISION_KEY, 'POST', new URL(url).pathname, body), body });
+  return { status: r.status, body: await r.json().catch(() => null) };
+}
 let token = '';
 async function call<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
   const r = await fetch(API + path, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -68,7 +77,7 @@ async function main() {
     if (sales.status === 201) console.log('  ✔ salesperson Neha Kapoor (invited)');
   }
   token = '';
-  const app = await call('POST', '/public/applications', { kind: 'vendor', name: 'Rohit Verma', company: 'Verma Digital Services', email: `rohit.${tag}@example.test`, mobile: mobile(), city: 'Lucknow', stateCode: '09', gstin: null, message: 'I run a small IT shop and look after 40+ local businesses. I would like to offer AHEAD to them.', website: '' });
+  const app = await apply({ kind: 'vendor', name: 'Rohit Verma', company: 'Verma Digital Services', email: `rohit.${tag}@example.test`, mobile: mobile(), city: 'Lucknow', stateCode: '09', gstin: null, message: 'I run a small IT shop and look after 40+ local businesses. I would like to offer AHEAD to them.', website: '' });
   if (app.status === 201) console.log('  ✔ vendor application from Rohit Verma');
 
   await prisma.consoleSession.update({ where: { id: session.id }, data: { revokedAt: new Date() } });

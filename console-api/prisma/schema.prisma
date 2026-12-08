@@ -594,3 +594,40 @@ model AiRouting {
 
   @@map("ai_routings")
 }
+
+/// Someone who verified their mobile on the ERP's signup but has not made the workspace yet.
+/// Kept so sales can call them; finished once the business signs up (same mobile).
+model SignupLead {
+  id            String    @id @default(uuid(7)) @db.Uuid
+  deployment    String    @default("cloud-dev")
+  name          String
+  email         String
+  /// +91XXXXXXXXXX, one lead per mobile
+  mobile        String    @unique
+  /// verified | business | about | needs: the last signup step they finished
+  stage         String    @default("verified")
+  businessName  String?   @map("business_name")
+  gstin         String?
+  stateCode     String?   @map("state_code")
+  businessType  String?   @map("business_type")
+  /// What they said they sell
+  industry      String?
+  teamSize      String?   @map("team_size")
+  branches      String?
+  goals         String[]  @default([])
+  referralCode  String?   @map("referral_code")
+  /// new | contacted | closed (not interested); finished leads are told by completedAt
+  status        String    @default("new")
+  note          String?
+  contactedById String?   @map("contacted_by_id") @db.Uuid
+  contactedAt   DateTime? @map("contacted_at") @db.Timestamptz
+  /// Set when the same mobile made a business
+  businessId    String?   @map("business_id") @db.Uuid
+  completedAt   DateTime? @map("completed_at") @db.Timestamptz
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([completedAt, status, updatedAt])
+  @@index([referralCode])
+  @@map("signup_leads")
+}

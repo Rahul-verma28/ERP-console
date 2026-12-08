@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { signedHeaders } from '@contracts/signedCall';
+import { env } from '../src/config/env';
 import { prisma } from '../src/kernel/db';
 import { hashPassword } from '../src/kernel/crypto';
 import { totpCode } from '../src/kernel/totp';
@@ -17,6 +19,13 @@ async function call(method: string, path: string, body?: unknown, token?: string
   let json: any = text;
   try { json = JSON.parse(text); } catch { /* text */ }
   return { status: r.status, body: json };
+}
+/** The website's apply form, as the ERP sends it: a signed call to the Console */
+async function apply(form: Record<string, unknown>) {
+  const url = `${API}/provision/v1/applications`;
+  const body = JSON.stringify(form);
+  const r = await fetch(url, { method: 'POST', headers: signedHeaders(env.PROVISION_KEY, 'POST', new URL(url).pathname, body), body });
+  return { status: r.status, body: await r.json().catch(() => null) };
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until<T>(fn: () => Promise<T | null | undefined | false>, ms = 30_000) {
@@ -41,9 +50,9 @@ async function main() {
 
   // The website form
   const form = { kind: 'partner', name: 'Pooja Partner', company: `E2E Resellers ${tag}`, email: ownerEmail, mobile: `8${String(Date.now()).slice(-9)}`, stateCode: '27', city: 'Pune' };
-  out.apply = (await call('POST', '/public/applications', form)).status;
-  out.applyAgain = (await call('POST', '/public/applications', { ...form, message: 'Calling back' })).status;
-  out.companyRequired = (await call('POST', '/public/applications', { ...form, company: null })).status;
+  out.apply = (await apply(form)).status;
+  out.applyAgain = (await apply({ ...form, message: 'Calling back' })).status;
+  out.companyRequired = (await apply({ ...form, company: null })).status;
   const app = (await call('GET', '/applications', undefined, admin)).body.data.find((a: any) => a.email === ownerEmail);
   out.noKycNoApprove = (await call('POST', `/applications/${app.id}/approve`, { discountPct: 20 }, admin)).body?.error?.message;
   out.textRefused = (await call('POST', `/files?entityType=application&entityId=${app.id}`, undefined, admin, { body: Buffer.from('just text'), type: 'application/octet-stream', name: 'pan.txt' })).status;
@@ -89,7 +98,7 @@ async function main() {
 
   // A vendor
   const vEmail = `e2e.vendor.${tag}@example.test`;
-  await call('POST', '/public/applications', { kind: 'vendor', name: 'Vikram Vendor', email: vEmail, mobile: `6${String(Date.now()).slice(-9)}` });
+  await apply({ kind: 'vendor', name: 'Vikram Vendor', email: vEmail, mobile: `6${String(Date.now()).slice(-9)}` });
   const vApp = (await call('GET', '/applications', undefined, admin)).body.data.find((a: any) => a.email === vEmail);
   const v = await call('POST', `/applications/${vApp.id}/approve`, {}, admin);
   const vendor = await prisma.consoleUser.findUnique({ where: { email: vEmail }, select: { role: true, referralCode: true, status: true } });
