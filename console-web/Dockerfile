@@ -3,8 +3,6 @@
 FROM node:22-alpine AS build
 WORKDIR /repo
 
-COPY backend/package.json backend/package-lock.json backend/
-RUN cd backend && npm ci --omit=dev --ignore-scripts
 COPY backend/src/contracts backend/src/contracts
 
 COPY console-web/package.json console-web/package-lock.json console-web/

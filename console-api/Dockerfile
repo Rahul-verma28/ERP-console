@@ -5,9 +5,7 @@ FROM node:22-alpine
 RUN apk add --no-cache openssl
 WORKDIR /repo
 
-# The shared contracts need the backend's packages (zod) to resolve
-COPY backend/package.json backend/package-lock.json backend/
-RUN cd backend && npm ci --omit=dev --ignore-scripts
+# The shared contracts (plain TypeScript, no packages of their own)
 COPY backend/src/contracts backend/src/contracts
 
 COPY console-api/package.json console-api/package-lock.json console-api/
