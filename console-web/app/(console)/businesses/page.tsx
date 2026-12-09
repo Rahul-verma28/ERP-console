@@ -65,7 +65,8 @@ export default function BusinessesPage() {
       },
     },
     { key: "signin", header: "Owner signed in", csv: (r) => (r.progress?.signedIn ? "Yes" : "No"), cell: (r) => (r.progress?.signedIn ? <Pill color="emerald">Yes</Pill> : <Pill color="rose">Not yet</Pill>) },
-    { key: "by", header: "Brought by", csv: (r) => r.partner?.name ?? r.onboarder?.name ?? r.onboardedBy, cell: (r) => { const k = r.partner ? "partner" : r.onboardedBy; return <span className="grid justify-items-start gap-0.5"><Pill color={BY_PILL[k].color}>{BY_PILL[k].label}</Pill>{(r.partner?.name ?? r.onboarder?.name) && <span className="text-[11px] text-muted-foreground">{r.partner?.name ?? r.onboarder?.name}</span>}</span> } },
+    // Partners and sellers see only what they brought themselves
+    ...(partner || is("sales", "vendor") ? [] : [{ key: "by", header: "Brought by", csv: (r) => r.partner?.name ?? r.onboarder?.name ?? r.onboardedBy, cell: (r) => { const k = r.partner ? "partner" : r.onboardedBy; return <span className="grid justify-items-start gap-0.5"><Pill color={BY_PILL[k].color}>{BY_PILL[k].label}</Pill>{(r.partner?.name ?? r.onboarder?.name) && <span className="text-[11px] text-muted-foreground">{r.partner?.name ?? r.onboarder?.name}</span>}</span> } } as Column<BusinessRow>]),
     { key: "active", header: "Last active", csv: (r) => r.progress?.lastActiveAt ?? "", cell: (r) => <span className="text-sm text-muted-foreground">{r.progress?.lastActiveAt ? ago(r.progress.lastActiveAt) : "—"}</span> },
     { key: "gstin", header: "GSTIN", defaultHidden: true, csv: (r) => r.gstin ?? "", cell: (r) => <span className="font-mono text-xs">{r.gstin ?? "—"}</span> },
     { key: "added", header: "Added", sort: (r) => r.createdAt, csv: (r) => formatDate(r.createdAt), cell: (r) => <span className="text-sm text-muted-foreground">{formatDate(r.createdAt)}</span> },

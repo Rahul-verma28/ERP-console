@@ -61,7 +61,8 @@ export default function TeamPage() {
   const columns: Column<Person>[] = [
     { key: "name", header: "Person", hideable: false, sort: (p) => p.name.toLowerCase(), csv: (p) => p.name, cell: (p) => <span className="flex items-center gap-3"><Avatar name={p.name} /><span className="grid"><span className="font-semibold">{p.name}{p.id === me!.id && <span className="font-normal text-muted-foreground"> (you)</span>}</span><span className="text-xs text-muted-foreground">{p.email}</span></span></span> },
     { key: "role", header: "Role", sort: (p) => ROLE_LABEL[p.role], csv: (p) => ROLE_LABEL[p.role], cell: (p) => <span className="grid justify-items-start gap-0.5"><Pill color={ROLE_COLOR[p.role]}>{ROLE_LABEL[p.role]}</Pill>{p.partner && <span className="text-[11px] text-muted-foreground">{p.partner.name}</span>}</span> },
-    { key: "code", header: "Referral code", csv: (p) => p.referralCode ?? "", cell: (p) => <span className="font-mono text-xs">{p.referralCode ?? "—"}</span> },
+    // Only sellers have codes, and only the admin manages sellers
+    ...(admin ? [{ key: "code", header: "Referral code", csv: (p: Person) => p.referralCode ?? "", cell: (p: Person) => <span className="font-mono text-xs">{p.referralCode ?? "—"}</span> }] : []),
     { key: "mobile", header: "Mobile", defaultHidden: true, csv: (p) => p.mobile ?? "", cell: (p) => <span className="text-sm">{p.mobile ?? "—"}</span> },
     { key: "mfa", header: "Two-step", csv: (p) => (p.mfaEnabledAt ? "On" : "Off"), cell: (p) => (p.mfaEnabledAt ? <Pill color="emerald">On</Pill> : p.role === "admin" || p.role === "staff" ? <Pill color="amber">At first sign-in</Pill> : <Pill color="slate">Off</Pill>) },
     { key: "last", header: "Last sign-in", sort: (p) => p.lastLoginAt ?? "", csv: (p) => p.lastLoginAt ?? "", cell: (p) => <span className="text-sm text-muted-foreground">{p.lastLoginAt ? formatDateTime(p.lastLoginAt) : `Never · added ${formatDate(p.createdAt)}`}</span> },

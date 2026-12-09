@@ -4,7 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { toast } from "sonner"
 import { Building2, Copy, ExternalLink, Eye, Percent, ReceiptText, Send, Users, Wallet } from "lucide-react"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Field } from "@/components/form"
 import { ActionDialog, fieldErrors } from "@/components/action-dialog"
@@ -67,8 +67,8 @@ export function PartnerView({ p, reload }: { p: PartnerFull; reload: () => void 
 
       <Tabs<(typeof TABS)[number]> value={tab} onChange={setTab} tabs={[
         { key: "bills", label: "Monthly bills", count: p.bills.length },
-        { key: "clients", label: "Clients", count: p.businesses.length },
-        { key: "people", label: "People", count: p.people.length },
+        // A partner's own people have Clients and Team pages of their own
+        ...(team ? [{ key: "clients" as const, label: "Clients", count: p.businesses.length }, { key: "people" as const, label: "People", count: p.people.length }] : []),
         { key: "papers", label: "KYC papers" },
       ]} />
 
@@ -116,7 +116,7 @@ export function PartnerView({ p, reload }: { p: PartnerFull; reload: () => void 
         </div>
       )}
 
-      {tab === "clients" && (
+      {team && tab === "clients" && (
         <Section title="Clients" description="Businesses this partner looks after" action={!team ? <Link href="/businesses/new" className={buttonVariants({ size: "sm", variant: "outline" })}><Building2 /> Add client</Link> : <Link href={`/businesses?partnerId=${p.id}`} className="text-sm font-medium text-primary hover:underline">Open in Businesses</Link>} flush>
           {p.businesses.length ? (
             <div className="overflow-x-auto">
@@ -143,7 +143,7 @@ export function PartnerView({ p, reload }: { p: PartnerFull; reload: () => void 
         </Section>
       )}
 
-      {tab === "people" && (
+      {team && tab === "people" && (
         <Section title="People" description="Who signs in to the partner portal" action={is("partner_owner") ? <Link href="/team" className="text-sm font-medium text-primary hover:underline">Manage the team</Link> : undefined} flush>
           <ul className="divide-y">
             {p.people.map((u) => (
