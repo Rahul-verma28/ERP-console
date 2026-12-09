@@ -16,7 +16,8 @@ import { erp } from '../erp/client';
 // Each save is a new signed version; ERPs get it at once, and pick it up hourly if that failed.
 
 const router = Router();
-router.use(requireStaff);
+// AHEAD's own costs and every business's use: never for sellers or partners
+router.use(requireStaff, allow('admin', 'staff'));
 
 /** The newest version; version 1 is the built-in OpenRouter set */
 export async function currentRouting() {

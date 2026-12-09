@@ -58,8 +58,14 @@ const LEASE_MINUTES = 30;
  * returns the error text, or null when it went fine.
  */
 export async function runTracked(name: string, run: () => Promise<JobTally>): Promise<string | null> {
-  await prisma.jobRun.createMany({ data: [{ name }], skipDuplicates: true });
-  const taken = await prisma.$executeRaw`UPDATE job_runs SET locked_until = now() + make_interval(mins => ${LEASE_MINUTES}::int), last_started_at = now() WHERE name = ${name} AND (locked_until IS NULL OR locked_until < now())`;
+  // Taking the lock needs the database too: if it is down, report it and try again next time
+  let taken: number;
+  try {
+    await prisma.jobRun.createMany({ data: [{ name }], skipDuplicates: true });
+    taken = await prisma.$executeRaw`UPDATE job_runs SET locked_until = now() + make_interval(mins => ${LEASE_MINUTES}::int), last_started_at = now() WHERE name = ${name} AND (locked_until IS NULL OR locked_until < now())`;
+  } catch (e) {
+    return reason(e);
+  }
   if (taken !== 1) return 'Already running.';
   let error: string | null = null;
   let summary: string | null = null;

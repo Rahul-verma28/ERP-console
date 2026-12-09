@@ -22,7 +22,8 @@ router.get('/plans', async (_req, res) => {
 });
 
 /** Every module: which plans include it, and how many live businesses have it (plan or switched on) */
-router.get('/modules', async (_req, res) => {
+// Counts every business on AHEAD, so only the AHEAD team reads it
+router.get('/modules', allow('admin', 'staff'), async (_req, res) => {
   const [plans, subs, overrides] = await Promise.all([
     prisma.plan.findMany({ orderBy: { sortOrder: 'asc' }, select: { key: true, name: true, modules: true, active: true } }),
     prisma.subscription.groupBy({ by: ['planKey', 'status'], where: { status: { not: 'closed' } }, _count: true }),
