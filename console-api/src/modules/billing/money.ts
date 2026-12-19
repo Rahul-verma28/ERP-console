@@ -62,8 +62,13 @@ export function quote(input: {
     const u = input.extraUserPaise[input.cycle];
     lines.push({ description: `Extra users, ${period}`, sac: input.seller.sac, quantity: input.extraUsers, unitPaise: u, amountPaise: u * input.extraUsers });
   }
+  return taxed(lines, input.discount, input.seller, input.billTo);
+}
+
+/** Any lines, less one discount, with GST by place of supply */
+export function taxed(lines: Line[], d: { percent: number } | { amountPaise: number } | null, seller: Seller, billTo: BillTo): Quote {
+  const input = { seller, billTo };
   const listPaise = lines.reduce((s, l) => s + l.amountPaise, 0);
-  const d = input.discount;
   const discountPaise = !d ? 0 : 'percent' in d ? round((listPaise * d.percent) / 100) : Math.min(d.amountPaise, listPaise);
   const taxablePaise = listPaise - discountPaise;
   const registered = !!input.seller.gstin;
@@ -74,6 +79,12 @@ export function quote(input: {
   const sgstPaise = intra ? tax - cgstPaise : 0;
   const igstPaise = intra ? 0 : tax;
   return { lines, listPaise, discountPaise, taxablePaise, cgstPaise, sgstPaise, igstPaise, totalPaise: taxablePaise + tax };
+}
+
+/** Extra AI credits: one line, no discount */
+export function creditsQuote(credits: number, unitPaise: number, seller: Seller, billTo: BillTo): Quote {
+  const line: Line = { description: `AHEAD AI credits (${credits.toLocaleString('en-IN')})`, sac: seller.sac, quantity: credits, unitPaise, amountPaise: credits * unitPaise };
+  return taxed([line], null, seller, billTo);
 }
 
 /** Financial year in India (April–March), e.g. "26-27" */

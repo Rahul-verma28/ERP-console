@@ -87,7 +87,7 @@ export function useNav(): { groups: NavGroup[]; settings: NavItem | null } {
           { href: "/plans", label: "Plans & pricing", icon: Tags, show: admin },
           { href: "/coupons", label: "Coupons", icon: TicketPercent, show: admin },
           { href: "/modules", label: "Modules", icon: Blocks, show: true },
-          { href: "/ai", label: "AI", icon: Sparkles, show: admin || is("staff") },
+          { href: "/ai", label: "AI", icon: Sparkles, show: true },
         ],
       },
       {

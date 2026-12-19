@@ -29,14 +29,14 @@ export const OrderInput = z
   .refine((o) => !(o.couponCode && o.discountPct), { message: 'Use a coupon or a discount, not both', path: ['discountPct'] });
 export type OrderInput = z.infer<typeof OrderInput>;
 
-async function billToFor(businessId: string, tx: Tx | typeof prisma = prisma): Promise<BillTo> {
+export async function billToFor(businessId: string, tx: Tx | typeof prisma = prisma): Promise<BillTo> {
   const b = await tx.business.findUniqueOrThrow({ where: { id: businessId }, include: { partner: true } });
   // A partner's client: AHEAD bills the partner, never the client
   if (b.partner) return { kind: 'partner', name: b.partner.name, gstin: b.partner.gstin, stateCode: b.partner.gstin?.slice(0, 2) ?? null, email: b.partner.email, mobile: b.partner.mobile };
   return { kind: 'business', name: b.legalName || b.name, gstin: b.gstin, stateCode: b.stateCode ?? b.gstin?.slice(0, 2) ?? null, email: b.ownerEmail, mobile: b.ownerMobile };
 }
 
-async function pricing(tx: Tx | typeof prisma = prisma) {
+export async function pricing(tx: Tx | typeof prisma = prisma) {
   const [seller, monthly, yearly] = await Promise.all([getSetting<Seller>('seller', tx), getSetting<number>('extra_user.monthly_paise', tx), getSetting<number>('extra_user.yearly_paise', tx)]);
   if (!seller) throw new AppError('INTERNAL', 'AHEAD’s invoice details are not set (Settings › Seller).');
   return { seller, extraUserPaise: { monthly: monthly ?? 0, yearly: yearly ?? 0 } };
@@ -94,8 +94,8 @@ export async function createOrder(a: Actor, businessId: string, input: OrderInpu
     const kind = opts.kind ?? (await kindOf(businessId, input.planKey, tx));
     const [{ seller, extraUserPaise }, billTo, d, payWithin] = await Promise.all([pricing(tx), billToFor(businessId, tx), discountFor(a, businessId, kind, input, plan.key, tx), getSetting<number>('orders.pay_within_days', tx)]);
     const q = quote({ plan, cycle: input.cycle, extraUsers: input.extraUsers, extraUserPaise, discount: d.discount, seller, billTo });
-    // One open order per business: a new one replaces what was still waiting
-    await tx.order.updateMany({ where: { businessId, status: { in: ['awaiting_payment', 'pending_approval'] } }, data: { status: 'cancelled', cancelReason: 'Replaced by a newer order' } });
+    // One open plan order per business: a new one replaces what was still waiting
+    await tx.order.updateMany({ where: { businessId, kind: { not: 'credits' }, status: { in: ['awaiting_payment', 'pending_approval'] } }, data: { status: 'cancelled', cancelReason: 'Replaced by a newer order' } });
     const o = await tx.order.create({
       data: {
         businessId, kind, status: d.approval ? 'pending_approval' : 'awaiting_payment', planKey: plan.key, cycle: input.cycle, extraUsers: input.extraUsers,
@@ -112,6 +112,9 @@ export async function createOrder(a: Actor, businessId: string, input: OrderInpu
   return prisma.order.findUniqueOrThrow({ where: { id: order.id } });
 }
 
+/** What an order is for, in a sentence */
+export const orderWhat = (kind: string) => (kind === 'renewal' ? 'renewal' : kind === 'credits' ? 'AI credits' : 'plan');
+
 /** Make the gateway link (once) and email it to whoever pays. resend: email it again. */
 export async function sendPaymentLink(orderId: string, opts: { resend?: boolean } = {}) {
   const o = await prisma.order.findUniqueOrThrow({ where: { id: orderId }, include: { business: { select: { name: true } } } });
@@ -119,14 +122,14 @@ export async function sendPaymentLink(orderId: string, opts: { resend?: boolean 
   const billTo = o.billTo as unknown as BillTo;
   let url = o.linkUrl;
   if (!url) {
-    const link = await gateway().createLink({ orderId: o.id, amountPaise: o.totalPaise, description: `AHEAD ${o.kind === 'renewal' ? 'renewal' : 'plan'} for ${o.business.name}`, customer: { name: billTo.name, email: billTo.email, mobile: billTo.mobile }, expiresAt: o.expiresAt });
+    const link = await gateway().createLink({ orderId: o.id, amountPaise: o.totalPaise, description: `AHEAD ${orderWhat(o.kind)} for ${o.business.name}`, customer: { name: billTo.name, email: billTo.email, mobile: billTo.mobile }, expiresAt: o.expiresAt });
     await prisma.order.update({ where: { id: o.id }, data: { linkId: link.linkId, linkUrl: link.url } });
     url = link.url;
   } else if (!opts.resend && o.linkSentAt) {
     return { url, sent: false };
   }
   const until = o.expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  await sendEmail(billTo.email, `Pay ${rupees(o.totalPaise)} for AHEAD (${o.business.name})`, `Hi ${billTo.name},\n\nPlease pay ${rupees(o.totalPaise)} for ${o.business.name}'s AHEAD ${o.kind === 'renewal' ? 'renewal' : 'plan'}:\n\n${url}\n\nThe link works until ${until}. Your GST invoice is emailed as soon as the payment is received.\n\nAHEAD`);
+  await sendEmail(billTo.email, `Pay ${rupees(o.totalPaise)} for AHEAD (${o.business.name})`, `Hi ${billTo.name},\n\nPlease pay ${rupees(o.totalPaise)} for ${o.business.name}'s AHEAD ${orderWhat(o.kind)}:\n\n${url}\n\nThe link works until ${until}. Your GST invoice is emailed as soon as the payment is received.\n\nAHEAD`);
   await prisma.order.update({ where: { id: o.id }, data: { linkSentAt: new Date() } });
   return { url, sent: true };
 }
@@ -172,6 +175,14 @@ export async function capturePayment(tx: Tx, order: Order, p: { method: string; 
   });
   if (order.couponCode) await tx.coupon.update({ where: { code: order.couponCode }, data: { used: { increment: 1 } } });
 
+  // Extra AI credits: the plan and its period stay as they are
+  if (order.kind === 'credits') {
+    await tx.aiCreditGrant.create({ data: { businessId: order.businessId, credits: order.aiCredits ?? 0, orderId: order.id, createdById: order.createdById } });
+    await issueLicence(tx, order.businessId);
+    await audit({ actorId: p.recordedById ?? null, action: 'order.paid', entity: 'order', entityId: order.id, after: { invoice: number, method: p.method, amount: p.amountPaise, aiCredits: order.aiCredits } }, tx);
+    return { payment, invoice, periodEnd: null };
+  }
+
   const sub = await tx.subscription.findUniqueOrThrow({ where: { businessId: order.businessId } });
   const cycle = order.cycle as 'monthly' | 'yearly';
   // A renewal continues the running period; a new plan starts today
@@ -189,7 +200,8 @@ async function emailInvoice(invoiceId: string) {
   const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { order: { include: { business: { select: { name: true, subscription: { select: { periodEnd: true } } } } } } } });
   const billTo = inv.billTo as unknown as BillTo;
   const end = inv.order.business.subscription?.periodEnd?.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
-  await sendEmail(billTo.email, `Payment received: invoice ${inv.number}`, `Hi ${billTo.name},\n\nWe received ${rupees(inv.totalPaise)} for ${inv.order.business.name}. Your plan is active${end ? ` until ${end}` : ''}.\n\nInvoice ${inv.number}\nTaxable value ${rupees(inv.taxablePaise)}${inv.igstPaise ? `\nIGST ${rupees(inv.igstPaise)}` : inv.cgstPaise ? `\nCGST ${rupees(inv.cgstPaise)}\nSGST ${rupees(inv.sgstPaise)}` : ''}\nTotal ${rupees(inv.totalPaise)}\n\nThank you,\nAHEAD`);
+  const done = inv.order.kind === 'credits' ? `${(inv.order.aiCredits ?? 0).toLocaleString('en-IN')} AI credits are added. They are used after the plan's credits each month and don't expire.` : `Your plan is active${end ? ` until ${end}` : ''}.`;
+  await sendEmail(billTo.email, `Payment received: invoice ${inv.number}`, `Hi ${billTo.name},\n\nWe received ${rupees(inv.totalPaise)} for ${inv.order.business.name}. ${done}\n\nInvoice ${inv.number}\nTaxable value ${rupees(inv.taxablePaise)}${inv.igstPaise ? `\nIGST ${rupees(inv.igstPaise)}` : inv.cgstPaise ? `\nCGST ${rupees(inv.cgstPaise)}\nSGST ${rupees(inv.sgstPaise)}` : ''}\nTotal ${rupees(inv.totalPaise)}\n\nThank you,\nAHEAD`);
 }
 
 export const OfflinePayment = z.object({
@@ -253,13 +265,17 @@ export async function handleWebhook(name: string, raw: Buffer, signature: string
 /** Admin: a full credit note for an invoice (a refund); optionally the plan ends now and the business moves to Free */
 export async function creditNote(a: Actor, invoiceId: string, reason: string, endPlan: boolean) {
   return prisma.$transaction(async (tx) => {
-    const inv = await tx.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { creditNote: true } });
+    const inv = await tx.invoice.findUniqueOrThrow({ where: { id: invoiceId }, include: { creditNote: true, order: { select: { kind: true } } } });
     if (inv.creditNote) throw new AppError('CONFLICT', `Credit note ${inv.creditNote.number} already exists for this invoice.`);
     const { number, fy } = await nextNumber(tx, 'credit_note', 'AHD-CN', new Date());
     const cn = await tx.creditNote.create({
       data: { number, fy, businessId: inv.businessId, invoiceId, reason, taxablePaise: inv.taxablePaise, cgstPaise: inv.cgstPaise, sgstPaise: inv.sgstPaise, igstPaise: inv.igstPaise, totalPaise: inv.totalPaise, createdById: a.id },
     });
-    if (endPlan) {
+    // Refunded AI credits are taken back (any already used are not charged again)
+    if (inv.order.kind === 'credits') {
+      await tx.aiCreditGrant.deleteMany({ where: { orderId: inv.orderId } });
+      await issueLicence(tx, inv.businessId);
+    } else if (endPlan) {
       const free = await tx.plan.findFirstOrThrow({ where: { isFree: true } });
       await tx.subscription.update({ where: { businessId: inv.businessId }, data: { status: 'free', planKey: free.key, periodStart: null, periodEnd: null, graceEndsAt: null, version: { increment: 1 } } });
       await issueLicence(tx, inv.businessId);

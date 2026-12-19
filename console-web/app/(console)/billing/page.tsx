@@ -15,7 +15,7 @@ import { api, errorMessage } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
 import { formatDate } from "@/lib/format"
 import { ORDER_PILL, billingMore } from "@/lib/pills"
-import type { Order } from "@/lib/types"
+import { KIND_LABEL, type Order } from "@/lib/types"
 
 // Orders: what each order costs, who pays and whether it's paid. Approve a discount, send the
 // link again, record money received outside the link, or cancel — from the row.
@@ -43,7 +43,7 @@ export default function OrdersPage() {
   const columns: Column<Order>[] = [
     { key: "business", header: "Business", hideable: false, csv: (o) => o.business?.name ?? "", cell: (o) => <span className="grid"><span className="font-semibold">{o.business?.name ?? "—"}</span><span className="text-xs text-muted-foreground">Bill to {o.billTo.name}</span></span> },
     { key: "plan", header: "Plan", csv: (o) => `${o.planKey} ${o.cycle}`, cell: (o) => <span className="grid"><span className="font-medium capitalize">{o.planKey} · {o.cycle}</span>{o.extraUsers > 0 && <span className="text-xs text-muted-foreground">+{o.extraUsers} users</span>}</span> },
-    { key: "kind", header: "Kind", csv: (o) => o.kind, cell: (o) => <Pill color={o.kind === "renewal" ? "cyan" : o.kind === "change" ? "violet" : "blue"}>{o.kind === "renewal" ? "Renewal" : o.kind === "change" ? "Plan change" : "New"}</Pill> },
+    { key: "kind", header: "Kind", csv: (o) => o.kind, cell: (o) => <Pill color={o.kind === "renewal" ? "cyan" : o.kind === "change" ? "violet" : o.kind === "credits" ? "amber" : "blue"}>{KIND_LABEL[o.kind]}</Pill> },
     { key: "discount", header: "Discount", csv: (o) => o.couponCode ?? (o.discountPct ? `${o.discountPct}%` : ""), cell: (o) => <span className="text-sm text-muted-foreground">{o.couponCode ? <span className="font-mono">{o.couponCode}</span> : o.discountPct ? `${o.discountPct}%` : "—"}</span> },
     { key: "total", header: "Total", align: "right", sort: (o) => o.totalPaise, csv: (o) => (o.totalPaise / 100).toFixed(2), cell: (o) => <span className="font-semibold tabular-nums">{money(o.totalPaise)}</span> },
     { key: "status", header: "Status", csv: (o) => ORDER_PILL[o.status].label, cell: (o) => <span className="grid justify-items-start gap-1"><Pill color={ORDER_PILL[o.status].color} dot>{ORDER_PILL[o.status].label}</Pill>{o.status === "awaiting_payment" && <span className="text-[11px] text-muted-foreground">link ends {relDays(o.expiresAt)}</span>}</span> },
@@ -87,7 +87,7 @@ export default function OrdersPage() {
         ]}
         defaultPreset={status ?? undefined}
         tabs
-        filters={[{ key: "kind", label: "Kind", options: [{ value: "new", label: "New" }, { value: "renewal", label: "Renewal" }, { value: "change", label: "Plan change" }] }]}
+        filters={[{ key: "kind", label: "Kind", options: [{ value: "new", label: "New" }, { value: "renewal", label: "Renewal" }, { value: "change", label: "Plan change" }, { value: "credits", label: "AI credits" }] }]}
         top={(res) => {
           const c = (res.counts ?? {}) as Record<string, number>
           return <SummaryCards items={[

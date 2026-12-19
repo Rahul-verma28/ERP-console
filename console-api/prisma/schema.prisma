@@ -133,8 +133,9 @@ model Plan {
   yearlyPaise   Int?           @map("yearly_paise")
   /// { users, branches, contacts, items, invoicesPerMonth, storageMb, aiCredits }
   limits        Json
-  /// What the plan allows in AI: { creditsPerMonth, features, qualities, byok } (licence `ai`)
-  ai            Json           @default("{\"creditsPerMonth\":0,\"features\":[],\"qualities\":[\"economy\"],\"byok\":false}")
+  /// AI credits a month: { creditsPerMonth }. Older plans also hold features, qualities and byok,
+  /// which are no longer read: every plan gets every feature, at one level (Free or paid).
+  ai            Json           @default("{\"creditsPerMonth\":0}")
   /// Module keys open in full on this plan (Free: the free-tier modules, at basic)
   modules       String[]
   isFree        Boolean        @default(false) @map("is_free")
@@ -229,6 +230,7 @@ model Business {
   licences     Licence[]
   notes        Note[]
   orders       Order[]
+  aiCredits    AiCreditGrant[]
 
   @@index([partnerId])
   @@index([onboardedById])
@@ -374,12 +376,14 @@ enum OrderStatus {
 model Order {
   id            String      @id @default(uuid(7)) @db.Uuid
   businessId    String      @map("business_id") @db.Uuid
-  /// new | renewal | change
+  /// new | renewal | change | credits (extra AI credits; leaves the subscription as it is)
   kind          String
   status        OrderStatus @default(awaiting_payment)
   planKey       String      @map("plan_key")
   cycle         String
   extraUsers    Int         @default(0) @map("extra_users")
+  /// AI credits a credits order buys
+  aiCredits     Int?        @map("ai_credits")
   /// [{ description, sac, quantity, unitPaise, amountPaise }]
   lines         Json
   listPaise     Int         @map("list_paise")
@@ -593,6 +597,23 @@ model AiRouting {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   @@map("ai_routings")
+}
+
+/// Extra AI credits for a business, on top of its plan: paid (a credits order) or given free.
+/// The licence carries their total; the ERP uses them after the month's plan credits.
+model AiCreditGrant {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  businessId  String   @map("business_id") @db.Uuid
+  credits     Int
+  /// The paid credits order; null when given free
+  orderId     String?  @unique @map("order_id") @db.Uuid
+  createdById String?  @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId])
+  @@map("ai_credit_grants")
 }
 
 /// Someone who verified their mobile on the ERP's signup but has not made the workspace yet.

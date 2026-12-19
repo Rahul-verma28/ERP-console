@@ -254,11 +254,15 @@ const Usage = z.object({
     /** AI use this credit period (ERPs from Dec 2026) */
     ai: z.object({
       period: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      /** From 19 Dec 2026: the next reset, the plan's credits a month, extra credits used in total */
+      resetsOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      allowance: z.number().int().min(0).optional(),
+      extraUsed: z.number().int().min(0).optional(),
       credits: z.number().int().min(0),
       requests: z.number().int().min(0),
       failed: z.number().int().min(0),
       costUsd: z.number().min(0),
-      byModel: z.array(z.object({ model: z.string().max(160), credits: z.number().int().min(0), requests: z.number().int().min(0), costUsd: z.number().min(0) })).max(50),
+      byModel: z.array(z.object({ model: z.string().max(160), credits: z.number().int().min(0), requests: z.number().int().min(0), costUsd: z.number().min(0), tokensIn: z.number().int().min(0).optional(), tokensOut: z.number().int().min(0).optional() })).max(50),
     }).optional(),
   })).max(5000),
 });
@@ -272,6 +276,25 @@ router.post('/usage', validate(Usage), async (req, res) => {
     known++;
   }
   res.json({ received: known });
+});
+
+/** AI providers and models failing on the ERP (no balance, wrong key, unreachable, model gone); [] = all fine */
+const AiHealth = z.object({
+  at: z.string().datetime(),
+  problems: z.array(z.object({
+    kind: z.enum(['provider', 'model']),
+    key: z.string().max(160),
+    problem: z.enum(['no_balance', 'bad_key', 'unreachable', 'model_gone']),
+    detail: z.string().max(300),
+    firstAt: z.string().datetime(),
+    lastAt: z.string().datetime(),
+    count: z.number().int().min(0),
+  })).max(100),
+});
+router.post('/ai-health', validate(AiHealth), async (req, res) => {
+  const value = req.body as Prisma.InputJsonValue;
+  await prisma.setting.upsert({ where: { key: 'ai.health' }, create: { key: 'ai.health', value }, update: { value } });
+  res.json({ ok: true });
 });
 
 /** The newest signed AI routing config, for an ERP that missed the push */

@@ -2,7 +2,6 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { MODULE_KEYS } from '@contracts/modules';
-import { AI_FEATURES, AI_QUALITIES } from '@contracts/ai';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
 import { audit } from '../../kernel/audit';
@@ -52,13 +51,8 @@ const Limits = z.object({
   storageMb: z.number().int().min(100).max(10_000_000),
   aiCredits: z.number().int().min(0),
 });
-/** What the plan allows in AI (signed into the licence as its ai block) */
-const PlanAi = z.object({
-  creditsPerMonth: z.number().int().min(0).max(10_000_000),
-  features: z.array(z.enum(AI_FEATURES)).max(AI_FEATURES.length),
-  qualities: z.array(z.enum(AI_QUALITIES)).min(1, 'Pick at least one quality level').max(AI_QUALITIES.length),
-  byok: z.boolean(),
-});
+/** AI on the plan: only the credits a month (every feature is in every plan; Free uses free models) */
+const PlanAi = z.object({ creditsPerMonth: z.number().int().min(0).max(10_000_000) }).strip();
 const PlanInput = z.object({
   name: z.string().trim().min(2).max(40),
   tagline: z.string().trim().max(120),

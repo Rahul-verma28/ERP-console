@@ -7,7 +7,7 @@ import { AppError } from '../../kernel/errors';
 import { validate } from '../../middleware/request';
 import { allow, requireStaff } from '../../middleware/auth';
 import { findScoped, scopeOf } from '../businesses/service';
-import { OfflinePayment, OrderInput, approveOrder, cancelOrder, createOrder, creditNote, handleWebhook, previewOrder, recordOfflinePayment, sendPaymentLink } from './service';
+import { OfflinePayment, OrderInput, orderWhat, approveOrder, cancelOrder, createOrder, creditNote, handleWebhook, previewOrder, recordOfflinePayment, sendPaymentLink } from './service';
 import { rupees } from './money';
 import { testWebhook } from './gateway';
 
@@ -29,7 +29,7 @@ router.post('/businesses/:id/orders', makers, validate(Id, 'params'), validate(O
 
 const List = z.object({
   status: z.enum(['pending_approval', 'awaiting_payment', 'paid', 'cancelled', 'expired']).optional(),
-  kind: z.enum(['new', 'renewal', 'change']).optional(),
+  kind: z.enum(['new', 'renewal', 'change', 'credits']).optional(),
   businessId: z.string().uuid().optional(),
   search: z.string().trim().max(100).optional(),
   sort: z.enum(['newest', 'oldest', 'total_desc', 'total_asc']).default('newest'),
@@ -136,7 +136,7 @@ const page = (body: string) => `<!doctype html><html lang="en"><head><meta chars
 /** What a test link is for: an order, or a partner's monthly bill */
 async function linkTarget(linkId: string) {
   const o = await prisma.order.findUnique({ where: { linkId }, include: { business: { select: { name: true } } } });
-  if (o) return { totalPaise: o.totalPaise, paid: o.status === 'paid', label: `AHEAD ${o.kind === 'renewal' ? 'renewal' : 'plan'} for ${o.business.name}` };
+  if (o) return { totalPaise: o.totalPaise, paid: o.status === 'paid', label: `AHEAD ${orderWhat(o.kind)} for ${o.business.name}` };
   const b = await prisma.partnerBill.findUnique({ where: { linkId }, include: { partner: { select: { name: true } } } });
   if (b) return { totalPaise: b.totalPaise, paid: b.status === 'paid', label: `AHEAD partner bill ${b.month} for ${b.partner.name}` };
   throw new AppError('NOT_FOUND', 'No such payment link.');

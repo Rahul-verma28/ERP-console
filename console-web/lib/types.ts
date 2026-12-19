@@ -13,11 +13,9 @@ export interface Limits {
   aiCredits: number
 }
 
+/** AI on a plan: only its credits a month (every feature; Free uses free models) */
 export interface PlanAi {
   creditsPerMonth: number
-  features: string[]
-  qualities: string[]
-  byok: boolean
 }
 
 export interface Plan {
@@ -96,7 +94,8 @@ export interface BusinessDetail {
 export interface Order {
   id: string
   businessId: string
-  kind: "new" | "renewal" | "change"
+  kind: "new" | "renewal" | "change" | "credits"
+  aiCredits?: number | null
   status: "pending_approval" | "awaiting_payment" | "paid" | "cancelled" | "expired"
   planKey: string
   cycle: Cycle
@@ -119,7 +118,7 @@ export interface Order {
 }
 
 export interface Quote {
-  kind: "new" | "renewal" | "change"
+  kind: "new" | "renewal" | "change" | "credits"
   needsApproval: boolean
   listPaise: number
   discountPaise: number
@@ -292,3 +291,5 @@ export interface SignupLead {
   createdAt: string
   updatedAt: string
 }
+
+export const KIND_LABEL: Record<Order["kind"], string> = { new: "New", renewal: "Renewal", change: "Plan change", credits: "AI credits" }

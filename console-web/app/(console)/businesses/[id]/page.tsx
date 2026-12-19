@@ -24,7 +24,9 @@ import { useApi } from "@/lib/use-api"
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format"
 import { BUSINESS_PILL, BY_PILL, ORDER_PILL } from "@/lib/pills"
 import { cn } from "@/lib/utils"
-import type { BusinessDetail, Order, Page as ListPage, Plan } from "@/lib/types"
+import { CreditsDialog } from "@/components/ai-credits-dialog"
+import { UsageBar, toTarget, type AiUsageResponse } from "@/components/ai-usage"
+import { KIND_LABEL, type BusinessDetail, type Order, type Page as ListPage, type Plan } from "@/lib/types"
 
 // One business, laid out like every record page of the ERP: header with status and actions,
 // key numbers, the onboarding progress, then tabs (Overview, Plan & modules, Orders, Notes,
@@ -154,6 +156,7 @@ export default function BusinessPage() {
             </Section>
           </div>
           <div className="grid content-start gap-5">
+            {!closed && <AiCard businessId={d.id} />}
             <Section title="Owner" action={<Button size="sm" variant="ghost" onClick={() => void ownerLink()} disabled={closed}><KeyRound /> Send link</Button>}>
               <DetailList cols={1} items={[
                 ["Name", d.ownerName],
@@ -266,7 +269,7 @@ function BillingTab({ d, onOrder }: { d: BusinessDetail; onOrder: () => void }) 
               {orders.data.data.map((o) => (
                 <tr key={o.id} className="hover:bg-muted/40">
                   <td className="px-5 py-3 font-medium capitalize">{o.planKey} · {o.cycle}{o.extraUsers ? <span className="block text-xs font-normal text-muted-foreground">+{o.extraUsers} users</span> : null}</td>
-                  <td className="px-3 py-3">{o.kind === "renewal" ? "Renewal" : o.kind === "change" ? "Plan change" : "New"}</td>
+                  <td className="px-3 py-3">{KIND_LABEL[o.kind]}</td>
                   <td className="px-3 py-3 text-muted-foreground">{o.couponCode ?? (o.discountPct ? `${o.discountPct}%` : "—")}</td>
                   <td className="px-3 py-3 text-right font-semibold tabular-nums">{money(o.totalPaise)}</td>
                   <td className="px-3 py-3"><Pill color={ORDER_PILL[o.status].color} dot>{ORDER_PILL[o.status].label}</Pill></td>
@@ -400,3 +403,27 @@ function TrialDialog({ onClose, id, onDone }: { onClose: () => void; id: string;
   )
 }
 
+/** AI this month: credits used of the plan's, extra credits left, + Credits */
+function AiCard({ businessId }: { businessId: string }) {
+  const usage = useApi<AiUsageResponse>(`/ai/usage?businessId=${businessId}`)
+  const [open, setOpen] = React.useState(false)
+  const r = usage.data?.data[0]
+  if (!r) return null
+  return (
+    <Section title="AI" action={<Button size="sm" variant="ghost" onClick={() => setOpen(true)}><Plus /> Credits</Button>}>
+      <div className="grid gap-3 text-sm">
+        <div className="grid gap-1">
+          <span className="text-xs text-muted-foreground">Credits this month</span>
+          <UsageBar row={r} />
+        </div>
+        <p className="text-muted-foreground">
+          Extra credits: <span className="tabular-nums text-foreground">{formatNumber(r.extra.left)}</span>
+          {r.resetsOn && <> · resets {formatDate(r.resetsOn)}</>}
+        </p>
+        {r.late && <p className="flex items-start gap-1.5 text-amber-800 dark:text-amber-300"><AlertTriangle className="mt-0.5 size-4 shrink-0" /> The ERP hasn’t reported for over a day, so these numbers may be old.</p>}
+        <Link href="/ai" className="text-xs font-medium text-primary hover:underline">See all usage</Link>
+      </div>
+      {open && <CreditsDialog target={toTarget(r)} canGiveFree={usage.data!.canGiveFree} onClose={() => setOpen(false)} onDone={() => { setOpen(false); void usage.reload() }} />}
+    </Section>
+  )
+}

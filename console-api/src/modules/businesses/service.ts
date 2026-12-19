@@ -182,7 +182,10 @@ export async function resendOwnerLink(a: Actor, id: string) {
 /** Live facts from the ERP (kept as the last known if the ERP can't be reached) */
 export async function refreshFacts(id: string) {
   try {
-    const facts = await erp<ErpOverview>('GET', `/tenants/${id}/overview`, undefined, 8_000);
+    const live = await erp<ErpOverview>('GET', `/tenants/${id}/overview`, undefined, 8_000);
+    // The overview has no AI use: keep what the last hourly usage report said
+    const before = (await prisma.business.findUnique({ where: { id }, select: { facts: true } }))?.facts as { usage?: Record<string, unknown> } | null;
+    const facts = { ...live, usage: { ...(before?.usage ?? {}), ...((live as { usage?: object }).usage ?? {}) } } as unknown as ErpOverview;
     await prisma.business.update({ where: { id }, data: { facts: facts as unknown as Prisma.InputJsonValue, factsAt: new Date() } });
     return { facts, live: true };
   } catch {

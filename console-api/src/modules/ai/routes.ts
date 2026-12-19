@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
-import { AI_MODEL_KINDS, DEFAULT_ROUTING, routingError, type AiRoutingConfig as RoutingConfig } from '@contracts/ai';
+import { AI_JOBS, AI_MODEL_KINDS, CREDIT_INR, DEFAULT_ROUTING, routingError, type AiRoutingConfig as RoutingConfig } from '@contracts/ai';
 import { signDoc } from '@contracts/licenceSigning';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
@@ -10,14 +10,23 @@ import { validate } from '../../middleware/request';
 import { allow, requireStaff } from '../../middleware/auth';
 import { privateKey } from '../licences/service';
 import { erp } from '../erp/client';
+import { getSetting } from '../system/settings';
+import { scopeOf } from '../businesses/service';
+import { aiFor } from '../licences/service';
+import { providerCatalog } from './catalog';
+import { CreditsInput, addCredits, creditsPreview, extraByBusiness } from './credits';
 
-// AI page: the routing config every ERP uses (providers, models, which models answer each task
-// profile at each quality level), and AI use per business. Admin edits; Admin and Staff read.
-// Each save is a new signed version; ERPs get it at once, and pick it up hourly if that failed.
+// AI page. Usage: credits used per business this month, and + Credits; sellers and partners see
+// only their own businesses and never AHEAD's cost. Models (Admin only): which models do each job
+// on the Free plan and on paid plans. Each save is a new signed version; ERPs get it at once, and
+// pick it up hourly if that failed.
 
 const router = Router();
-// AHEAD's own costs and every business's use: never for sellers or partners
-router.use(requireStaff, allow('admin', 'staff'));
+router.use(requireStaff);
+const makers = allow('admin', 'staff', 'sales', 'vendor', 'partner_owner', 'partner_staff');
+const admin = allow('admin');
+/** An ERP that has not reported for a day is shown as late */
+const STALE_MS = 24 * 3_600_000;
 
 /** The newest version; version 1 is the built-in OpenRouter set */
 export async function currentRouting() {
@@ -46,11 +55,47 @@ async function push(token: string) {
   }
 }
 
-router.get('/routing', async (_req, res) => {
+/** What the ERP last said is failing (no balance, a wrong key, unreachable, a model gone) */
+async function aiHealthNow() {
+  const h = await getSetting<{ at: string; problems: { kind: string; key: string; problem: string; detail: string; firstAt: string; lastAt: string; count: number }[] }>('ai.health');
+  return h ?? { at: null, problems: [] };
+}
+
+/** This month's use of each model, over every business's latest report */
+async function modelUse(usdToInr: number) {
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const rows = await prisma.business.findMany({ where: { subscription: { status: { not: 'closed' } } }, select: { facts: true } });
+  const out = new Map<string, { requests: number; credits: number; tokensIn: number; tokensOut: number; costInr: number; businesses: number }>();
+  for (const r of rows) {
+    const ai = (r.facts as { usage?: { ai?: AiUsage } } | null)?.usage?.ai;
+    if (!ai || (ai.resetsOn && ai.resetsOn <= today)) continue;
+    for (const m of ai.byModel ?? []) {
+      const u = out.get(m.model) ?? { requests: 0, credits: 0, tokensIn: 0, tokensOut: 0, costInr: 0, businesses: 0 };
+      u.requests += m.requests;
+      u.credits += m.credits;
+      u.tokensIn += m.tokensIn ?? 0;
+      u.tokensOut += m.tokensOut ?? 0;
+      u.costInr += m.costUsd * usdToInr;
+      u.businesses += 1;
+      out.set(m.model, u);
+    }
+  }
+  return Object.fromEntries([...out].map(([k, u]) => [k, { ...u, costInr: Math.round(u.costInr * 100) / 100 }]));
+}
+
+/** The provider's public model list, to fill in a new model (Admin) */
+router.get('/catalog', admin, async (req, res) => {
+  const cfg = (await currentRouting()).config as unknown as RoutingConfig;
+  const provider = cfg.providers.find((p) => p.key === String(req.query.provider ?? '')) ?? cfg.providers[0];
+  res.json({ provider: provider?.key ?? null, data: provider ? await providerCatalog(provider.baseUrl) : [] });
+});
+
+router.get('/routing', admin, async (_req, res) => {
   const current = await currentRouting();
   const history = await prisma.aiRouting.findMany({ orderBy: { version: 'desc' }, take: 50, select: { version: true, note: true, createdById: true, createdAt: true } });
   const people = await prisma.consoleUser.findMany({ where: { id: { in: history.map((h) => h.createdById).filter((x): x is string => !!x) } }, select: { id: true, name: true } });
-  res.json({ version: current.version, config: current.config, kinds: AI_MODEL_KINDS, history: history.map((h) => ({ ...h, by: people.find((p) => p.id === h.createdById)?.name ?? 'AHEAD' })) });
+  const usdToInr = (current.config as { usdToInr?: number }).usdToInr ?? 85;
+  res.json({ version: current.version, config: current.config, kinds: AI_MODEL_KINDS, jobs: AI_JOBS, use: await modelUse(usdToInr), health: await aiHealthNow(), history: history.map((h) => ({ ...h, by: people.find((p) => p.id === h.createdById)?.name ?? 'AHEAD' })) });
 });
 
 // The shared routingError() checks the config in full; this only bounds its size
@@ -59,7 +104,7 @@ const SaveInput = z.object({
   note: z.string().trim().min(3, 'Say what changed').max(200),
 });
 
-router.put('/routing', allow('admin'), validate(SaveInput), async (req, res) => {
+router.put('/routing', admin, validate(SaveInput), async (req, res) => {
   const body = req.body as z.infer<typeof SaveInput>;
   const { usdToInr, providers, models, profiles } = body.config;
   const draft = { typ: 'ahead-ai-routing', v: 1, version: 1, usdToInr, providers, models, profiles };
@@ -70,32 +115,82 @@ router.put('/routing', allow('admin'), validate(SaveInput), async (req, res) => 
 });
 
 /** Roll back: the chosen version again, as a new version */
-router.post('/routing/:version/restore', allow('admin'), validate(z.object({ version: z.coerce.number().int().min(1) }), 'params'), async (req, res) => {
+router.post('/routing/:version/restore', admin, validate(z.object({ version: z.coerce.number().int().min(1) }), 'params'), async (req, res) => {
   const old = await prisma.aiRouting.findUnique({ where: { version: Number(req.params.version) } });
   if (!old) throw new AppError('NOT_FOUND', 'That version does not exist.');
   const row = await saveVersion(old.config as unknown as RoutingConfig, `Back to version ${old.version}`, req.staff!.id);
   res.json({ version: row.version, ...(await push(row.token)) });
 });
 
-/** AI use per business this period, from the ERP's usage reports */
-router.get('/usage', async (_req, res) => {
-  const subs = await prisma.subscription.findMany({ where: { status: { not: 'closed' } }, select: { status: true, plan: { select: { key: true, name: true, ai: true } }, business: { select: { id: true, name: true, facts: true, factsAt: true } } } });
-  const rows = subs.map((s) => {
-    const ai = (s.business.facts as { usage?: { ai?: AiUsage } } | null)?.usage?.ai ?? null;
-    return { id: s.business.id, name: s.business.name, plan: s.plan.name, status: s.status, allowance: (s.plan.ai as { creditsPerMonth?: number }).creditsPerMonth ?? 0, ai, reportedAt: s.business.factsAt };
+/** AI use per business this month, from the ERP's usage reports, most used first */
+router.get('/usage', makers, validate(z.object({ businessId: z.string().uuid().optional() }), 'query'), async (req, res) => {
+  const team = req.staff!.role === 'admin';
+  const one = req.query.businessId as string | undefined;
+  const subs = await prisma.subscription.findMany({
+    where: { status: { not: 'closed' }, business: { ...scopeOf(req.staff!), ...(one ? { id: one } : {}) } },
+    select: { status: true, plan: { select: { key: true, name: true, ai: true, isFree: true } }, business: { select: { id: true, name: true, facts: true, factsAt: true, provisionedAt: true } } },
   });
-  rows.sort((a, b) => (b.ai?.credits ?? 0) - (a.ai?.credits ?? 0));
-  const totals = rows.reduce((t, r) => ({ credits: t.credits + (r.ai?.credits ?? 0), costUsd: t.costUsd + (r.ai?.costUsd ?? 0), requests: t.requests + (r.ai?.requests ?? 0) }), { credits: 0, costUsd: 0, requests: 0 });
-  res.json({ data: rows, totals });
+  const extra = await extraByBusiness(subs.map((s) => s.business.id));
+  const usdToInr = team ? (((await currentRouting()).config as { usdToInr?: number }).usdToInr ?? 85) : 0;
+  const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  const monthly = new Map<string, number>();
+  const rows = [];
+  for (const s of subs) {
+    const ai = (s.business.facts as { usage?: { ai?: AiUsage } } | null)?.usage?.ai ?? null;
+    // The plan's monthly credits as the licence gives them (trial and Free use their own plan's)
+    const k = `${s.status}:${s.plan.key}`;
+    if (!monthly.has(k)) monthly.set(k, (await aiFor(s.status, s.plan)).creditsPerMonth);
+    // A report from a month that has since reset says nothing about this month
+    const current = !!ai && (!ai.resetsOn || ai.resetsOn > today);
+    const given = extra.get(s.business.id) ?? 0;
+    rows.push({
+      id: s.business.id,
+      name: s.business.name,
+      plan: s.plan.name,
+      status: s.status,
+      allowance: current && ai?.allowance != null ? ai.allowance : monthly.get(k)!,
+      used: current ? ai!.credits : 0,
+      requests: current ? ai!.requests : 0,
+      resetsOn: current ? ai!.resetsOn ?? null : null,
+      extra: { given, left: Math.max(0, given - (ai?.extraUsed ?? 0)) },
+      reportedAt: s.business.factsAt,
+      late: !!s.business.provisionedAt && (!s.business.factsAt || Date.now() - s.business.factsAt.getTime() > STALE_MS),
+      ...(team ? { costUsd: current ? ai!.costUsd : 0, costInr: current ? Math.round(ai!.costUsd * usdToInr * 100) / 100 : 0 } : {}),
+    });
+  }
+  rows.sort((a, b) => b.used - a.used || a.name.localeCompare(b.name));
+  const credits = rows.reduce((t, r) => t + r.used, 0);
+  const totals: Record<string, number | null> = { credits, requests: rows.reduce((t, r) => t + r.requests, 0) };
+  if (team) {
+    const costUsd = rows.reduce((t, r) => t + (r.costUsd ?? 0), 0);
+    const worth = credits * CREDIT_INR;
+    totals.costUsd = Math.round(costUsd * 1e6) / 1e6;
+    totals.costInr = Math.round(costUsd * usdToInr * 100) / 100;
+    totals.margin = worth > 0 ? Math.round((1 - (costUsd * usdToInr) / worth) * 100) : null;
+  }
+  res.json({ data: rows, totals, showCost: team, canGiveFree: team, ...(team ? { health: await aiHealthNow() } : {}) });
+});
+
+const BizId = z.object({ id: z.string().uuid() });
+/** What extra credits would cost (shown in the + Credits dialog) */
+router.post('/businesses/:id/credits/quote', makers, validate(BizId, 'params'), validate(CreditsInput.pick({ credits: true })), async (req, res) => {
+  res.json(await creditsPreview(req.staff!, String(req.params.id), req.body.credits));
+});
+/** + Credits: a credits order (paid like any order), or free (Admin) */
+router.post('/businesses/:id/credits', makers, validate(BizId, 'params'), validate(CreditsInput), async (req, res) => {
+  res.status(201).json(await addCredits(req.staff!, String(req.params.id), req.body));
 });
 
 export interface AiUsage {
   period: string;
+  resetsOn?: string;
+  allowance?: number;
+  extraUsed?: number;
   credits: number;
   requests: number;
   failed: number;
   costUsd: number;
-  byModel: { model: string; credits: number; requests: number; costUsd: number }[];
+  byModel: { model: string; credits: number; requests: number; costUsd: number; tokensIn?: number; tokensOut?: number }[];
 }
 
 export default router;

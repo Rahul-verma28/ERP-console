@@ -44,3 +44,24 @@ describe('AHEAD bills', () => {
     expect(financialYear(new Date('2026-03-31T18:29:00Z'))).toBe('25-26');
   });
 });
+
+describe('Extra AI credits', () => {
+  it('bills credits at ₹0.10 each with GST, as one line', async () => {
+    const { creditsQuote } = await import('../modules/billing/money');
+    const q = creditsQuote(5000, 10, seller, up);
+    expect(q.lines).toEqual([expect.objectContaining({ description: 'AHEAD AI credits (5,000)', quantity: 5000, unitPaise: 10, amountPaise: 50_000 })]);
+    expect(q).toMatchObject({ taxablePaise: 50_000, cgstPaise: 4500, sgstPaise: 4500, totalPaise: 59_000 });
+    expect(creditsQuote(1000, 10, seller, mh)).toMatchObject({ igstPaise: 1800, totalPaise: 11_800 });
+  });
+  it('licence AI: every feature, one level by plan, credits and extra credits', async () => {
+    const { licenceAi, AI_FEATURES } = await import('@contracts/ai');
+    expect(licenceAi(5000, false, 1200)).toEqual({ creditsPerMonth: 5000, features: [...AI_FEATURES], qualities: ['economy'], byok: false, extraCredits: 1200 });
+    expect(licenceAi(50, true).qualities).toEqual(['free']);
+  });
+  it('the next credit reset follows the anchor day', async () => {
+    const { nextPeriodStart } = await import('@contracts/ai');
+    expect(nextPeriodStart('2026-12-01')).toBe('2027-01-01');
+    expect(nextPeriodStart('2027-01-31', 31)).toBe('2027-02-28');
+    expect(nextPeriodStart('2026-11-15', 15)).toBe('2026-12-15');
+  });
+});

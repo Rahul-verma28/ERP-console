@@ -2,7 +2,7 @@ import type { SubStatus } from '@prisma/client';
 import { CLOUD_LICENCE_DAYS, LICENCE_VERSION, type LicenceLimits, type LicencePayload, type LicenceTier } from '@contracts/licence';
 import { privateKeyFrom, signLicence } from '@contracts/licenceSigning';
 import { MODULES, MODULE_KEYS, type ModuleKey } from '@contracts/modules';
-import type { LicenceAi } from '@contracts/ai';
+import { licenceAi, type LicenceAi } from '@contracts/ai';
 import { env } from '../../config/env';
 import { prisma, type Tx } from '../../kernel/db';
 import { getSetting } from '../system/settings';
@@ -44,17 +44,29 @@ export async function limitsFor(status: SubStatus, plan: { limits: unknown; isFr
   return plan.isFree ? l : { ...l, users: l.users + extraUsers };
 }
 
-/** AI on the licence: the trial plan's while trialing, the Free plan's once on Free, else the plan's */
-export async function aiFor(status: SubStatus, plan: { ai: unknown; isFree: boolean }, tx: Tx | typeof prisma = prisma): Promise<LicenceAi> {
+const monthly = (ai: unknown) => Math.max(0, Math.floor(Number((ai as { creditsPerMonth?: number } | null)?.creditsPerMonth) || 0));
+
+/**
+ * AI on the licence: the monthly credits of the trial plan while trialing, of the Free plan once on
+ * Free, else of the plan; every feature; free models on Free, the paid set otherwise; and the
+ * extra credits bought or given, in total.
+ */
+export async function aiFor(status: SubStatus, plan: { ai: unknown; isFree: boolean }, tx: Tx | typeof prisma = prisma, extraCredits = 0): Promise<LicenceAi> {
   if (status === 'trialing') {
     const trial = await tx.plan.findFirst({ where: { isTrial: true }, select: { ai: true } });
-    return (trial?.ai ?? plan.ai) as LicenceAi;
+    return licenceAi(monthly(trial?.ai ?? plan.ai), false, extraCredits);
   }
   if (status === 'free' || status === 'closed' || status === 'incomplete') {
     const free = await tx.plan.findFirst({ where: { isFree: true }, select: { ai: true } });
-    return (free?.ai ?? plan.ai) as LicenceAi;
+    return licenceAi(monthly(free?.ai ?? plan.ai), true, extraCredits);
   }
-  return plan.ai as LicenceAi;
+  return licenceAi(monthly(plan.ai), plan.isFree, extraCredits);
+}
+
+/** Extra AI credits bought or given, in total */
+export async function extraCreditsOf(businessId: string, tx: Tx | typeof prisma = prisma) {
+  const sum = await tx.aiCreditGrant.aggregate({ where: { businessId }, _sum: { credits: true } });
+  return sum._sum.credits ?? 0;
 }
 
 /**
@@ -68,7 +80,7 @@ export async function issueLicence(tx: Tx, businessId: string) {
   const iat = Math.floor(Date.now() / 1000);
   // Always newer than the last one, even when two are issued in the same second
   const seq = Math.max(iat, (last?.seq ?? 0) + 1);
-  const ai = await aiFor(sub.status, sub.plan, tx);
+  const ai = await aiFor(sub.status, sub.plan, tx, await extraCreditsOf(businessId, tx));
   const limits = await limitsFor(sub.status, sub.plan, sub.extraUsers, tx);
   const payload: LicencePayload = {
     iss: 'ahead-console',
