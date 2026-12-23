@@ -23,6 +23,8 @@ export interface CreditsTarget {
   allowance: number
   used: number
   extraLeft: number
+  /** What the client asked for from its ERP: the dialog starts with it */
+  asked?: number
 }
 
 interface Quote {
@@ -35,8 +37,9 @@ interface Quote {
 }
 
 export function CreditsDialog({ target, canGiveFree, onClose, onDone }: { target: CreditsTarget; canGiveFree: boolean; onClose: () => void; onDone: () => void }) {
-  const [pack, setPack] = React.useState<number | "other">(1000)
-  const [other, setOther] = React.useState("")
+  const askedPack = target.asked === undefined || (PACKS as readonly number[]).includes(target.asked)
+  const [pack, setPack] = React.useState<number | "other">(askedPack ? target.asked ?? 1000 : "other")
+  const [other, setOther] = React.useState(askedPack ? "" : String(target.asked))
   const [free, setFree] = React.useState(false)
   const [priced, setPriced] = React.useState<{ credits: number; q: Quote } | null>(null)
   const credits = pack === "other" ? Number(other) || 0 : pack

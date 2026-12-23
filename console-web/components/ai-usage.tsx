@@ -15,6 +15,8 @@ export interface AiUsageRow {
   requests: number
   resetsOn: string | null
   extra: { given: number; left: number }
+  /** A partner’s client asked for this many from its ERP; gone once credits are added */
+  ask?: { credits: number; askedBy: string; askedAt: string } | null
   reportedAt: string | null
   late: boolean
   costUsd?: number
@@ -29,7 +31,7 @@ export interface AiUsageResponse {
 }
 
 export const pctOf = (r: Pick<AiUsageRow, "used" | "allowance">) => (r.allowance > 0 ? Math.round((r.used / r.allowance) * 100) : r.used > 0 ? 100 : 0)
-export const toTarget = (r: AiUsageRow): CreditsTarget => ({ id: r.id, name: r.name, plan: r.plan, allowance: r.allowance, used: r.used, extraLeft: r.extra.left })
+export const toTarget = (r: AiUsageRow): CreditsTarget => ({ id: r.id, name: r.name, plan: r.plan, allowance: r.allowance, used: r.used, extraLeft: r.extra.left, asked: r.ask?.credits })
 
 const fmt = (n: number) => n.toLocaleString("en-IN")
 
@@ -47,6 +49,12 @@ export function UsageBar({ row }: { row: Pick<AiUsageRow, "used" | "allowance"> 
       </span>
     </div>
   )
+}
+
+/** "Asked for 5,000 credits": a client waiting for its partner to add them */
+export function CreditsAsked({ ask, className }: { ask: AiUsageRow["ask"]; className?: string }) {
+  if (!ask) return null
+  return <span className={cn("block max-w-52 text-xs font-medium whitespace-normal text-amber-800 dark:text-amber-300", className)}>{ask.askedBy} asked for {fmt(ask.credits)} credits on {new Date(ask.askedAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}</span>
 }
 
 export interface AiHealthProblem {

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
-import { AI_JOBS, AI_MODEL_KINDS, CREDIT_INR, DEFAULT_ROUTING, routingError, type AiRoutingConfig as RoutingConfig } from '@contracts/ai';
+import { AI_JOBS, AI_MODEL_KINDS, CREDIT_INR, DEFAULT_ROUTING, planQuality, routingError, typicalAt, type AiModelTest, type AiRoutingConfig as RoutingConfig } from '@contracts/ai';
 import { signDoc } from '@contracts/licenceSigning';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
@@ -9,7 +9,7 @@ import { audit } from '../../kernel/audit';
 import { validate } from '../../middleware/request';
 import { allow, requireStaff } from '../../middleware/auth';
 import { privateKey } from '../licences/service';
-import { erp } from '../erp/client';
+import { ErpError, erp } from '../erp/client';
 import { getSetting } from '../system/settings';
 import { scopeOf } from '../businesses/service';
 import { aiFor } from '../licences/service';
@@ -122,13 +122,37 @@ router.post('/routing/:version/restore', admin, validate(z.object({ version: z.c
   res.json({ version: row.version, ...(await push(row.token)) });
 });
 
+/**
+ * Try one model through the ERP, where the provider keys are. It may be a model not saved yet, so
+ * a new one can be tried before it is added. AHEAD pays the provider a few paise.
+ */
+router.post('/test', admin, validate(z.object({ model: z.record(z.unknown()) })), async (req, res) => {
+  const cfg = (await currentRouting()).config as unknown as RoutingConfig;
+  // The same check a saved version gets, on this model alone
+  const bad = routingError({ typ: 'ahead-ai-routing', v: 1, version: 1, usdToInr: cfg.usdToInr, providers: cfg.providers, models: [req.body.model], profiles: {} });
+  if (bad) throw new AppError('VALIDATION_FAILED', bad);
+  try {
+    res.json(await erp<AiModelTest>('POST', '/ai-test', { model: req.body.model }, 45_000));
+  } catch (e) {
+    if (e instanceof ErpError && e.httpStatus === 404) throw new AppError('PROVIDER_UNAVAILABLE', 'This ERP version can’t test models yet. Update the ERP first.');
+    throw e;
+  }
+});
+
+/** What one typical question and one bill cost at a plan's level, for the plan's calculator (Admin: plans are edited only there) */
+router.get('/typical', admin, validate(z.object({ free: z.enum(['0', '1']).default('0') }), 'query'), async (req, res) => {
+  const cfg = (await currentRouting()).config as unknown as RoutingConfig;
+  const quality = planQuality(req.query.free === '1');
+  res.json({ question: typicalAt(cfg, quality, 'question'), bill: typicalAt(cfg, quality, 'bill') });
+});
+
 /** AI use per business this month, from the ERP's usage reports, most used first */
 router.get('/usage', makers, validate(z.object({ businessId: z.string().uuid().optional() }), 'query'), async (req, res) => {
   const team = req.staff!.role === 'admin';
   const one = req.query.businessId as string | undefined;
   const subs = await prisma.subscription.findMany({
     where: { status: { not: 'closed' }, business: { ...scopeOf(req.staff!), ...(one ? { id: one } : {}) } },
-    select: { status: true, plan: { select: { key: true, name: true, ai: true, isFree: true } }, business: { select: { id: true, name: true, facts: true, factsAt: true, provisionedAt: true } } },
+    select: { status: true, plan: { select: { key: true, name: true, ai: true, isFree: true } }, business: { select: { id: true, name: true, facts: true, factsAt: true, provisionedAt: true, aiCreditAsk: { select: { credits: true, askedBy: true, askedAt: true } } } } },
   });
   const extra = await extraByBusiness(subs.map((s) => s.business.id));
   const usdToInr = team ? (((await currentRouting()).config as { usdToInr?: number }).usdToInr ?? 85) : 0;
@@ -153,6 +177,7 @@ router.get('/usage', makers, validate(z.object({ businessId: z.string().uuid().o
       requests: current ? ai!.requests : 0,
       resetsOn: current ? ai!.resetsOn ?? null : null,
       extra: { given, left: Math.max(0, given - (ai?.extraUsed ?? 0)) },
+      ask: s.business.aiCreditAsk,
       reportedAt: s.business.factsAt,
       late: !!s.business.provisionedAt && (!s.business.factsAt || Date.now() - s.business.factsAt.getTime() > STALE_MS),
       ...(team ? { costUsd: current ? ai!.costUsd : 0, costInr: current ? Math.round(ai!.costUsd * usdToInr * 100) / 100 : 0 } : {}),

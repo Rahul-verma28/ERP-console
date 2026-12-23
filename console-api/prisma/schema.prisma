@@ -231,6 +231,7 @@ model Business {
   notes        Note[]
   orders       Order[]
   aiCredits    AiCreditGrant[]
+  aiCreditAsk  AiCreditAsk?
 
   @@index([partnerId])
   @@index([onboardedById])
@@ -614,6 +615,19 @@ model AiCreditGrant {
 
   @@index([businessId])
   @@map("ai_credit_grants")
+}
+
+/// A partner's client asked (from its ERP) for extra AI credits. One per business; gone once the
+/// partner adds credits.
+model AiCreditAsk {
+  businessId String   @id @map("business_id") @db.Uuid
+  credits    Int
+  askedBy    String   @map("asked_by")
+  askedAt    DateTime @default(now()) @map("asked_at") @db.Timestamptz
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("ai_credit_asks")
 }
 
 /// Someone who verified their mobile on the ERP's signup but has not made the workspace yet.

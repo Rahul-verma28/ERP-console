@@ -8,7 +8,7 @@ import { Button, buttonVariants } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Chip, Empty, Failed, Loading, Page, Panel, Stat, StatGrid } from "@/components/kit"
 import { CreditsDialog, type CreditsTarget } from "@/components/ai-credits-dialog"
-import { AiHealthBanner, UsageBar, pctOf, toTarget, type AiUsageResponse } from "@/components/ai-usage"
+import { AiHealthBanner, CreditsAsked, UsageBar, pctOf, toTarget, type AiUsageResponse } from "@/components/ai-usage"
 import { useAuth } from "@/lib/auth"
 import { useApi } from "@/lib/use-api"
 import { cn } from "@/lib/utils"
@@ -81,7 +81,7 @@ export default function AiUsagePage() {
               <TableBody>
                 {data.map((r) => (
                   <TableRow key={r.id}>
-                    <TableCell className="font-medium"><Link href={`/businesses/${r.id}`} className="hover:underline">{r.name}</Link></TableCell>
+                    <TableCell className="font-medium"><Link href={`/businesses/${r.id}`} className="hover:underline">{r.name}</Link><CreditsAsked ask={r.ask} /></TableCell>
                     <TableCell>{r.plan}</TableCell>
                     <TableCell><UsageBar row={r} /></TableCell>
                     <TableCell className="text-right tabular-nums">{r.extra.left ? fmt(r.extra.left) : "—"}</TableCell>

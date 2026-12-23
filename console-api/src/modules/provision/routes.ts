@@ -14,6 +14,7 @@ import { issueLicence } from '../licences/service';
 import { closeBusiness, reopenBusiness, trialEnd, type Actor } from '../businesses/service';
 import { OrderInput, createOrder, previewOrder, sendPaymentLink } from '../billing/service';
 import { currentRouting } from '../ai/routes';
+import { CreditsInput, askPartner, creditsPreview, ownerCredits, ownerOrder } from '../ai/credits';
 import { Apply, receiveApplication } from '../partners/applications';
 
 // What an ERP installation asks of the Console (docs/architecture/console-erp-split.md): a new
@@ -185,7 +186,8 @@ router.get('/businesses/:id/billing', validate(Id, 'params'), async (req, res) =
     include: {
       partner: { select: { name: true } },
       subscription: { include: { plan: { select: { key: true, name: true, monthlyPaise: true, yearlyPaise: true, limits: true } } } },
-      orders: { where: { status: { in: ['awaiting_payment', 'pending_approval'] } }, orderBy: { createdAt: 'desc' }, take: 1 },
+      // Extra AI credits have their own order, shown by GET /businesses/:id/credits
+      orders: { where: { kind: { not: 'credits' }, status: { in: ['awaiting_payment', 'pending_approval'] } }, orderBy: { createdAt: 'desc' }, take: 1 },
     },
   });
   if (!b) throw new AppError('NOT_FOUND', 'Business not found.');
@@ -221,6 +223,25 @@ router.post('/businesses/:id/billing/orders/:orderId/link', validate(z.object({ 
   if (!o) throw new AppError('NOT_FOUND', 'Order not found.');
   res.json(await sendPaymentLink(o.id));
 });
+// ── Extra AI credits, from the ERP's Settings › AI ──
+
+const OwnerCredits = CreditsInput.pick({ credits: true });
+router.get('/businesses/:id/credits', validate(Id, 'params'), async (req, res) => {
+  res.json(await ownerCredits(String(req.params.id)));
+});
+router.post('/businesses/:id/credits/quote', validate(Id, 'params'), validate(OwnerCredits), async (req, res) => {
+  await noPartner(String(req.params.id));
+  res.json(await creditsPreview(OWNER, String(req.params.id), req.body.credits));
+});
+router.post('/businesses/:id/credits/orders', validate(Id, 'params'), validate(OwnerCredits), async (req, res) => {
+  const o = await ownerOrder(OWNER, String(req.params.id), req.body.credits);
+  res.status(201).json({ id: o.id, status: o.status, credits: o.aiCredits, totalPaise: o.totalPaise, linkUrl: o.linkUrl });
+});
+/** A partner's client asks its partner, who bills it */
+router.post('/businesses/:id/credits/ask', validate(Id, 'params'), validate(OwnerCredits.extend({ by: z.string().trim().min(1).max(100) })), async (req, res) => {
+  res.status(201).json(await askPartner(String(req.params.id), req.body.credits, req.body.by));
+});
+
 router.get('/businesses/:id/invoices/:invoiceId', validate(z.object({ id: z.string().uuid(), invoiceId: z.string().uuid() }), 'params'), async (req, res) => {
   const inv = await prisma.invoice.findFirst({ where: { id: String(req.params.invoiceId), businessId: String(req.params.id) }, include: { creditNote: true, order: { select: { payments: { select: { method: true, reference: true, receivedAt: true, amountPaise: true } } } } } });
   if (!inv) throw new AppError('NOT_FOUND', 'Invoice not found.');

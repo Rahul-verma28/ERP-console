@@ -73,13 +73,13 @@ export async function runBillingJobs(now = new Date()) {
   const expired = await prisma.order.updateMany({ where: { status: { in: ['awaiting_payment', 'pending_approval'] }, expiresAt: { lt: now } }, data: { status: 'expired' } });
   tally.note(expired.count > 0 && `${expired.count} unpaid order${expired.count === 1 ? '' : 's'} expired`);
   const neverPaid = await prisma.subscription.findMany({
-    where: { status: 'incomplete', business: { orders: { none: { status: { in: ['awaiting_payment', 'pending_approval', 'paid'] } } } } },
+    where: { status: 'incomplete', business: { orders: { none: { kind: { not: 'credits' }, status: { in: ['awaiting_payment', 'pending_approval', 'paid'] } } } } },
     select: { businessId: true },
   });
   const keep = (await getSetting<number>('closed.keep_days')) ?? 90;
   for (const s of neverPaid) {
     // Only once an order was made and lapsed (a business added a moment ago may not have one yet)
-    const lapsedOrder = await prisma.order.findFirst({ where: { businessId: s.businessId, status: 'expired' }, select: { id: true } });
+    const lapsedOrder = await prisma.order.findFirst({ where: { businessId: s.businessId, kind: { not: 'credits' }, status: 'expired' }, select: { id: true } });
     if (!lapsedOrder) continue;
     await tally.item(`unpaid close · ${s.businessId}`, () =>
       prisma.$transaction(async (tx) => {

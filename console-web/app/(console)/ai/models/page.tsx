@@ -2,8 +2,8 @@
 
 import * as React from "react"
 import { toast } from "sonner"
-import { Cpu, History, Plus, RotateCcw } from "lucide-react"
-import { AI_JOBS, CREDIT_INR, costOf, creditsFor, routingError, type AiModelDef, type AiProfile, type AiRoutingConfig } from "@contracts/ai"
+import { Cpu, History, Loader2, Play, Plus, RotateCcw } from "lucide-react"
+import { AI_JOBS, CREDIT_INR, routingError, typicalCost, type AiModelDef, type AiProfile, type AiRoutingConfig } from "@contracts/ai"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
@@ -17,6 +17,7 @@ import { Chip, Failed, Loading, Panel } from "@/components/kit"
 import { EmptyState } from "@/components/common"
 import { DataList, countBy, localList, type Column } from "@/components/data-list"
 import { AiHealthBanner, tokens, type AiHealth } from "@/components/ai-usage"
+import { TestCell, TestReport, testSig, useModelTests } from "@/components/ai-model-test"
 
 interface CatalogModel {
   id: string
@@ -37,6 +38,7 @@ import { useApi } from "@/lib/use-api"
 
 // AI › Models (Admin only): which model does each job on the Free plan and on paid plans (a main
 // model and a backup that answers when it fails), the models AHEAD pays for, and one markup.
+// Test tries a model through the ERP; a new one is added only once it passes.
 // Each save is a signed version every ERP gets within seconds; History goes back to any version.
 
 interface ModelUse {
@@ -55,7 +57,7 @@ interface Routing {
   history: { version: number; note: string; by: string; createdAt: string }[]
 }
 type Level = "free" | "economy"
-type ModelRow = AiModelDef & { id: string; index: number; roles: string[]; use?: ModelUse; gone: boolean }
+type ModelRow = AiModelDef & { id: string; roles: string[]; use?: ModelUse; gone: boolean }
 const STATUS = {
   in_use: { label: "In use", tone: "green" },
   not_used: { label: "Not used", tone: "grey" },
@@ -83,7 +85,7 @@ function usedFor(cfg: AiRoutingConfig, key: string) {
 }
 
 /** Credits a typical question costs on a model (6,000 tokens in, 600 out) */
-const perQuestion = (m: AiModelDef, usdToInr: number) => (m.free ? 1 : creditsFor(costOf(m, 6000, 600), usdToInr, m.markup))
+const perQuestion = (m: AiModelDef, usdToInr: number) => typicalCost(m, "question", usdToInr).credits
 /** Which models can do a job */
 const CAN: Record<string, (m: AiModelDef) => boolean> = {
   chat: (m) => m.kind === "llm" || m.kind === "vision",
@@ -95,13 +97,18 @@ const CAN: Record<string, (m: AiModelDef) => boolean> = {
 export default function AiModelsPage() {
   const { is } = useAuth()
   const routing = useApi<Routing>(is("admin") ? "/ai/routing" : null)
+  // Kept here, so saving a version (which reloads the editor) does not lose the results
+  const tests = useModelTests()
   if (!is("admin")) return <Failed error={new Error("Only Admin can open Models.")} />
   if (routing.error && !routing.data) return <Failed error={routing.error} onRetry={routing.reload} />
   if (!routing.data) return <Loading rows={6} />
-  return <Editor key={routing.data.version} routing={routing.data} onSaved={routing.reload} />
+  return <Editor key={routing.data.version} routing={routing.data} tests={tests} onSaved={routing.reload} />
 }
 
-function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise<void> | void }) {
+type Tests = ReturnType<typeof useModelTests>
+
+function Editor({ routing, tests, onSaved }: { routing: Routing; tests: Tests; onSaved: () => Promise<void> | void }) {
+  const [testingAll, setTestingAll] = React.useState(false)
   const [cfg, setCfg] = React.useState<AiRoutingConfig>(routing.config)
   const [saveOpen, setSaveOpen] = React.useState(false)
   const [historyOpen, setHistoryOpen] = React.useState(false)
@@ -124,15 +131,32 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
     setCfg({ ...cfg, profiles: next })
   }
 
+  const inUse = cfg.models.filter((m) => m.active && usedFor(cfg, m.key).length)
+  const testAll = async () => {
+    setTestingAll(true)
+    const out = await tests.testMany(inUse)
+    setTestingAll(false)
+    const bad = out.filter((r) => !r.ok).length
+    if (bad) toast.warning(`${bad} of ${out.length} models failed the test. The list says why.`)
+    else toast.success(`All ${out.length} models in use work`)
+    // A model that answers again clears its warning; one that stopped may show a new one
+    await onSaved()
+  }
+
   /** Rows for the list: the models being edited, with where each is used and this month's use */
   const rows: ModelRow[] = cfg.models.map((m, i) => ({
     ...m,
     id: m.key || `new-${i}`,
-    index: i,
     roles: usedFor(cfg, m.key),
     use: routing.use?.[m.key],
     gone: !!routing.health?.problems.some((p) => p.kind === "model" && p.key === m.key),
   }))
+  /** The model behind a row, by name: the list shows the old rows for a moment after a change */
+  const indexOf = (r: ModelRow) => cfg.models.findIndex((m) => m.key === r.key)
+  const edit = (r: ModelRow) => {
+    const index = indexOf(r)
+    if (index >= 0) setEditing({ index, model: cfg.models[index] })
+  }
   const statusOf = (r: ModelRow) => (r.gone ? "problem" : !r.active ? "inactive" : r.roles.length ? "in_use" : "not_used")
   const load = localList<ModelRow>(
     async () => rows,
@@ -146,7 +170,7 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
 
   const columns: Column<ModelRow>[] = [
     {
-      key: "model", header: "Model", hideable: false, sort: (r) => r.key, csv: (r) => r.key, className: "max-w-60 whitespace-normal break-words",
+      key: "model", header: "Model", hideable: false, sort: (r) => r.key, csv: (r) => r.key, className: "min-w-44 max-w-72 whitespace-normal break-words",
       cell: (r) => (
         <span className="grid">
           <span className="font-mono text-xs font-medium">{r.key}</span>
@@ -157,11 +181,11 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
     },
     { key: "used", header: "Used for", csv: (r) => r.roles.join("; "), className: "min-w-32 whitespace-normal", cell: (r) => (r.roles.length ? <span className="grid gap-1">{r.roles.map((x) => <span key={x} className="text-xs">{x}</span>)}</span> : <span className="text-xs text-muted-foreground">Not used</span>) },
     {
-      key: "cost", header: "AHEAD pays / 1M tokens", align: "right", sort: (r) => r.costIn + r.costOut, csv: (r) => (r.free ? "Free" : `₹${money(inr(r.costIn))} / ₹${money(inr(r.costOut))}`),
+      key: "cost", header: "Cost / 1M tokens", align: "right", sort: (r) => r.costIn + r.costOut, csv: (r) => (r.free ? "Free" : `₹${money(inr(r.costIn))} / ₹${money(inr(r.costOut))}`),
       cell: (r) => (r.free ? "Free" : <span className="grid tabular-nums"><span>₹{money(inr(r.costIn))} in · ₹{money(inr(r.costOut))} out</span><span className="text-xs text-muted-foreground">US${r.costIn} / {r.costOut}</span></span>),
     },
     {
-      key: "charge", header: "A question costs", align: "right", sort: (r) => perQuestion(r, cfg.usdToInr), csv: (r) => (r.kind === "embedding" || r.kind === "stt" ? "" : perQuestion(r, cfg.usdToInr)),
+      key: "charge", header: "A question", align: "right", sort: (r) => perQuestion(r, cfg.usdToInr), csv: (r) => (r.kind === "embedding" || r.kind === "stt" ? "" : perQuestion(r, cfg.usdToInr)),
       cell: (r) => (r.kind === "embedding" ? <span className="text-muted-foreground">No credits</span> : r.kind === "stt" ? "—" : <span className="tabular-nums" title="A typical question: 6,000 tokens in, 600 out. Never less than 1 credit.">~{perQuestion(r, cfg.usdToInr)} credit{perQuestion(r, cfg.usdToInr) === 1 ? "" : "s"}</span>),
     },
     {
@@ -170,14 +194,21 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
     },
     { key: "status", header: "Status", csv: (r) => STATUS[statusOf(r)].label, cell: (r) => <Chip tone={STATUS[statusOf(r)].tone}>{STATUS[statusOf(r)].label}</Chip> },
     {
+      key: "test", header: "Test", className: "min-w-28",
+      cell: (r) => {
+        const m = cfg.models[indexOf(r)]
+        return m ? <span onClick={(e) => e.stopPropagation()}><TestCell state={tests.stateOf(m)} onTest={() => void tests.test(m)} name={r.key} /></span> : null
+      },
+    },
+    {
       key: "actions", header: "Actions", hideable: false,
       cell: (r) => (
         <span onClick={(e) => e.stopPropagation()}>
           <ActionMenu
             items={[
-              { label: "Edit", onClick: () => setEditing({ index: r.index, model: cfg.models[r.index] }) },
-              { label: r.active ? "Make inactive" : "Make active", onClick: () => setCfg({ ...cfg, models: cfg.models.map((x, j) => (j === r.index ? { ...x, active: !x.active } : x)) }) },
-              !r.roles.length && { label: "Remove", destructive: true, onClick: () => setCfg({ ...cfg, models: cfg.models.filter((_, j) => j !== r.index) }) },
+              { label: "Edit", onClick: () => edit(r) },
+              { label: r.active ? "Make inactive" : "Make active", onClick: () => setCfg({ ...cfg, models: cfg.models.map((x) => (x.key === r.key ? { ...x, active: !x.active } : x)) }) },
+              !r.roles.length && { label: "Remove", destructive: true, onClick: () => setCfg({ ...cfg, models: cfg.models.filter((x) => x.key !== r.key) }) },
             ]}
           />
         </span>
@@ -224,7 +255,8 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
           <>
             <AiHealthBanner health={routing.health} />
             {problem && <p className="rounded-xl border border-amber-500/40 bg-amber-500/5 px-4 py-2.5 text-sm text-amber-800 dark:text-amber-300">Can’t save yet: {problem}.</p>}
-            <Panel padded={false} title="Which model does each job" description="Businesses don’t choose: the Free plan uses free models, every paid plan the paid ones. The main model answers; if it fails or is busy, the backup does.">
+            <Panel padded={false} title="Which model does each job" description="Businesses don’t choose: the Free plan uses free models, every paid plan the paid ones. The main model answers; if it fails or is busy, the backup does."
+              action={<Button type="button" size="sm" variant="outline" onClick={() => void testAll()} disabled={testingAll || !inUse.length}>{testingAll ? <Loader2 className="animate-spin" /> : <Play />} {testingAll ? "Testing…" : "Test all in use"}</Button>}>
               <div className="overflow-x-auto">
                 <Table>
                   <TableHeader>
@@ -259,12 +291,12 @@ function Editor({ routing, onSaved }: { routing: Routing; onSaved: () => Promise
             </Panel>
           </>
         )}
-        rowClick={(r) => setEditing({ index: r.index, model: cfg.models[r.index] })}
+        rowClick={edit}
         exportName="ai-models"
         emptyState={<EmptyState icon={Cpu} title="No models yet" description="Add the models AHEAD can use, then pick one for each job." />}
       />
 
-      {editing && <ModelDialog cfg={cfg} editing={editing} onClose={() => setEditing(null)} onDone={(m) => setCfg({ ...cfg, models: editing.index < 0 ? [...cfg.models, m] : cfg.models.map((x, j) => (j === editing.index ? m : x)) })} />}
+      {editing && <ModelDialog cfg={cfg} editing={editing} tests={tests} onClose={() => setEditing(null)} onDone={(m) => setCfg({ ...cfg, models: editing.index < 0 ? [...cfg.models, m] : cfg.models.map((x, j) => (j === editing.index ? m : x)) })} />}
       {markupOpen && <MarkupDialog current={markups.length === 1 ? markups[0] : 2} onClose={() => setMarkupOpen(false)} onDone={(x) => setCfg({ ...cfg, models: cfg.models.map((m) => (m.free ? m : { ...m, markup: x })) })} />}
       {historyOpen && <HistoryDialog routing={routing} onClose={() => setHistoryOpen(false)} onRestore={async (v) => { push(await api.post(`/ai/routing/${v}/restore`)); await onSaved() }} />}
 
@@ -323,9 +355,22 @@ const TYPES = {
 type ModelType = keyof typeof TYPES
 const typeOf = (m: AiModelDef): ModelType => (m.kind === "embedding" ? "search" : m.kind === "stt" ? "stt" : m.vision || m.kind === "vision" ? (m.audio ? "voice" : "images") : "chat")
 
-function ModelDialog({ cfg, editing, onClose, onDone }: { cfg: AiRoutingConfig; editing: { index: number; model: AiModelDef }; onClose: () => void; onDone: (m: AiModelDef) => void }) {
+function ModelDialog({ cfg, editing, tests, onClose, onDone }: { cfg: AiRoutingConfig; editing: { index: number; model: AiModelDef }; tests: Tests; onClose: () => void; onDone: (m: AiModelDef) => void }) {
   const [m, setM] = React.useState(editing.model)
   const [errors, setErrors] = React.useState<Record<string, string>>({})
+  // A new model, or one that now points at something else, must work before it goes in the list
+  const mustTest = editing.index < 0 || testSig(m) !== testSig(editing.model)
+  const tested = tests.stateOf(m)
+  const check = () => {
+    const e: Record<string, string> = {}
+    if (!/^[a-z0-9][a-z0-9._:/-]{1,120}$/i.test(m.key)) e.key = "Letters, numbers, . _ : / - (e.g. or/qwen-flash)"
+    else if (cfg.models.some((x, j) => x.key === m.key && j !== editing.index)) e.key = "Another model has this key"
+    if (!m.model.trim()) e.model = "Enter the provider’s model id"
+    if (!(m.contextTokens > 0)) e.contextTokens = "Enter the context size"
+    if (!(m.maxOutput > 0)) e.maxOutput = "Enter the longest answer"
+    setErrors(e)
+    return e
+  }
   const num = (v: string) => (v === "" ? 0 : Number(v.replace(/[^\d.]/g, "")))
   const set = (p: Partial<AiModelDef>) => setM((x) => ({ ...x, ...p }))
   // The provider's own list: picking a model fills in its prices, size and what it can do
@@ -351,16 +396,14 @@ function ModelDialog({ cfg, editing, onClose, onDone }: { cfg: AiRoutingConfig; 
       onOpenChange={(o) => !o && onClose()}
       title={editing.index < 0 ? "Add model" : `Edit ${editing.model.key}`}
       description="Changes take effect when you save a new version."
-      submitLabel={editing.index < 0 ? "Add model" : "Done"}
+      submitLabel={mustTest && !tested?.result?.ok ? (editing.index < 0 ? "Test and add" : "Test and use") : editing.index < 0 ? "Add model" : "Done"}
       onSubmit={async () => {
-        const e: Record<string, string> = {}
-        if (!/^[a-z0-9][a-z0-9._:/-]{1,120}$/i.test(m.key)) e.key = "Letters, numbers, . _ : / - (e.g. or/qwen-flash)"
-        else if (cfg.models.some((x, j) => x.key === m.key && j !== editing.index)) e.key = "Another model has this key"
-        if (!m.model.trim()) e.model = "Enter the provider’s model id"
-        if (!(m.contextTokens > 0)) e.contextTokens = "Enter the context size"
-        if (!(m.maxOutput > 0)) e.maxOutput = "Enter the longest answer"
-        setErrors(e)
+        const e = check()
         if (Object.keys(e).length) return e
+        if (mustTest && !tested?.result?.ok) {
+          const r = await tests.test(m)
+          if (!r.ok) return { test: r.message }
+        }
         onDone({ ...m, costIn: m.free ? 0 : m.costIn, costOut: m.free ? 0 : m.costOut })
       }}
     >
@@ -393,7 +436,7 @@ function ModelDialog({ cfg, editing, onClose, onDone }: { cfg: AiRoutingConfig; 
           </Field>
         )}
         <Field label="Cost in" hint="US$ per 1M tokens"><Input inputMode="decimal" value={String(m.costIn)} onChange={(e) => set({ costIn: num(e.target.value) })} disabled={m.free} /></Field>
-        <Field label="Cost out" hint={m.free ? undefined : `US$ per 1M tokens · ~${perQuestion(m, cfg.usdToInr)} credits a question`}><Input inputMode="decimal" value={String(m.costOut)} onChange={(e) => set({ costOut: num(e.target.value) })} disabled={m.free} /></Field>
+        <Field label="Cost out" hint={m.free ? undefined : `US$ per 1M tokens · ~${perQuestion(m, cfg.usdToInr)} credit${perQuestion(m, cfg.usdToInr) === 1 ? "" : "s"} a question`}><Input inputMode="decimal" value={String(m.costOut)} onChange={(e) => set({ costOut: num(e.target.value) })} disabled={m.free} /></Field>
         <Field label="Reads up to (tokens)" error={errors.contextTokens} hint="How much text it can take in at once"><Input inputMode="numeric" value={String(m.contextTokens)} onChange={(e) => set({ contextTokens: num(e.target.value) })} /></Field>
         <Field label="Longest answer (tokens)" error={errors.maxOutput} hint="From the provider’s model page"><Input inputMode="numeric" value={String(m.maxOutput)} onChange={(e) => set({ maxOutput: num(e.target.value) })} /></Field>
       </div>
@@ -408,6 +451,7 @@ function ModelDialog({ cfg, editing, onClose, onDone }: { cfg: AiRoutingConfig; 
           </label>
         ))}
       </div>
+      {(m.model || tested) && <TestReport state={tested} onTest={() => { if (!Object.keys(check()).length) void tests.test(m) }} />}
     </ActionDialog>
   )
 }

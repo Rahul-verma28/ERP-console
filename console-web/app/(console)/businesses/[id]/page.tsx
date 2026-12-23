@@ -25,7 +25,7 @@ import { formatDate, formatDateTime, formatNumber } from "@/lib/format"
 import { BUSINESS_PILL, BY_PILL, ORDER_PILL } from "@/lib/pills"
 import { cn } from "@/lib/utils"
 import { CreditsDialog } from "@/components/ai-credits-dialog"
-import { UsageBar, toTarget, type AiUsageResponse } from "@/components/ai-usage"
+import { CreditsAsked, UsageBar, toTarget, type AiUsageResponse } from "@/components/ai-usage"
 import { KIND_LABEL, type BusinessDetail, type Order, type Page as ListPage, type Plan } from "@/lib/types"
 
 // One business, laid out like every record page of the ERP: header with status and actions,
@@ -420,6 +420,7 @@ function AiCard({ businessId }: { businessId: string }) {
           Extra credits: <span className="tabular-nums text-foreground">{formatNumber(r.extra.left)}</span>
           {r.resetsOn && <> · resets {formatDate(r.resetsOn)}</>}
         </p>
+        <CreditsAsked ask={r.ask} />
         {r.late && <p className="flex items-start gap-1.5 text-amber-800 dark:text-amber-300"><AlertTriangle className="mt-0.5 size-4 shrink-0" /> The ERP hasn’t reported for over a day, so these numbers may be old.</p>}
         <Link href="/ai" className="text-xs font-medium text-primary hover:underline">See all usage</Link>
       </div>

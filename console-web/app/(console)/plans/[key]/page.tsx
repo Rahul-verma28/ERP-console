@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Field } from "@/components/form"
 import { NumberStepper } from "@/components/number-stepper"
+import { PlanCalculator } from "@/components/ai-calculator"
 import { Stepper, type Step } from "@/components/stepper"
 import { Pill, Section } from "@/components/page-parts"
 import { PageError, PageLoading } from "@/components/page-states"
@@ -184,10 +185,11 @@ function Editor({ plan, onSaved }: { plan: Plan; onSaved: () => void }) {
 
           {current === "ai" && (
             <div className="grid gap-5">
-              <Field label="AI credits a month" required hint={`1 credit = ₹0.10 · about 1 question or bill · 0 = AI off. ${plan.isFree ? "Free plan: free models." : "Every AI feature, on the paid models."} Plan credits reset monthly.`} error={errors["ai.credits"]}>
+              <Field label="AI credits a month" required hint={`1 credit = ₹0.10 · 0 = AI off. ${plan.isFree ? "Free plan: free models." : "Every AI feature, on the paid models."} Plan credits reset monthly.`} error={errors["ai.credits"]}>
                 <NumberStepper value={f.ai.credits} onChange={(v) => setF((x) => ({ ...x, ai: { ...x.ai, credits: v } }))} min={0} aria-label="AI credits a month" />
               </Field>
               {!f.modules.includes("ai") && <p className="flex items-start gap-2 text-sm text-amber-800 dark:text-amber-300"><AlertTriangle className="mt-0.5 size-4 shrink-0" /> The AI module is not ticked under Modules, so none of this opens.</p>}
+              <PlanCalculator isFree={plan.isFree} credits={Number(f.ai.credits) || 0} onUse={(n) => setF((x) => ({ ...x, ai: { ...x.ai, credits: String(n) } }))} />
             </div>
           )}
 

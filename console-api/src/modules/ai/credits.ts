@@ -4,6 +4,8 @@ import { CREDIT_INR } from '@contracts/ai';
 import { prisma } from '../../kernel/db';
 import { AppError } from '../../kernel/errors';
 import { audit, personId } from '../../kernel/audit';
+import { sendEmail } from '../../kernel/mail';
+import { env } from '../../config/env';
 import { getSetting } from '../system/settings';
 import { findScoped, type Actor } from '../businesses/service';
 import { issueLicence } from '../licences/service';
@@ -47,6 +49,7 @@ export async function addCredits(a: Actor, businessId: string, input: CreditsInp
     const grant = await prisma.$transaction(async (tx) => {
       const g = await tx.aiCreditGrant.create({ data: { businessId, credits: input.credits, createdById: personId(a.id) } });
       await issueLicence(tx, businessId);
+      await tx.aiCreditAsk.deleteMany({ where: { businessId } });
       await audit({ actorId: personId(a.id), action: 'ai.credits.given', entity: 'business', entityId: businessId, after: { credits: input.credits } }, tx);
       return g;
     });
@@ -65,6 +68,8 @@ export async function addCredits(a: Actor, businessId: string, input: CreditsInp
         billTo: billTo as unknown as Prisma.InputJsonValue, createdById: personId(a.id), expiresAt: new Date(Date.now() + (payWithin ?? 14) * DAY),
       },
     });
+    // The partner has acted on what the client asked for
+    await tx.aiCreditAsk.deleteMany({ where: { businessId } });
     await audit({ actorId: personId(a.id), action: 'order.created', entity: 'order', entityId: o.id, after: { businessId, kind: 'credits', aiCredits: input.credits, total: q.totalPaise } }, tx);
     return o;
   });
@@ -77,4 +82,58 @@ export async function addCredits(a: Actor, businessId: string, input: CreditsInp
 export async function extraByBusiness(ids: string[]) {
   const rows = await prisma.aiCreditGrant.groupBy({ by: ['businessId'], where: { businessId: { in: ids } }, _sum: { credits: true } });
   return new Map(rows.map((r) => [r.businessId, r._sum.credits ?? 0]));
+}
+
+/** Extra credits only help a business that is running: not closed, and past its first payment */
+const running = (status?: string) => !!status && !['closed', 'incomplete'].includes(status);
+
+/** What the owner sees in the ERP (Settings › AI): who bills them, the price, and what is waiting */
+export async function ownerCredits(businessId: string) {
+  const b = await prisma.business.findUnique({
+    where: { id: businessId },
+    select: {
+      partner: { select: { name: true } },
+      subscription: { select: { status: true } },
+      aiCreditAsk: { select: { credits: true, askedBy: true, askedAt: true } },
+      orders: { where: { kind: 'credits', status: 'awaiting_payment', expiresAt: { gt: new Date() } }, orderBy: { createdAt: 'desc' }, take: 1, select: { id: true, aiCredits: true, totalPaise: true, expiresAt: true } },
+    },
+  });
+  if (!b) throw new AppError('NOT_FOUND', 'Business not found.');
+  const o = b.orders[0];
+  return {
+    billedBy: b.partner ? { kind: 'partner' as const, name: b.partner.name } : { kind: 'ahead' as const },
+    open: running(b.subscription?.status),
+    unitPaise: CREDIT_PAISE,
+    // A partner's client never sees the partner's bill
+    order: o && !b.partner ? { id: o.id, credits: o.aiCredits ?? 0, totalPaise: o.totalPaise, expiresAt: o.expiresAt } : null,
+    ask: b.partner ? b.aiCreditAsk : null,
+  };
+}
+
+/** The owner buys credits from the ERP: an order with a payment link, replacing one still waiting */
+export async function ownerOrder(a: Actor, businessId: string, credits: number) {
+  const now = await ownerCredits(businessId);
+  if (now.billedBy.kind === 'partner') throw new AppError('PERMISSION_DENIED', `${now.billedBy.name} bills your business. Ask them for the credits.`);
+  if (!now.open) throw new AppError('INVALID_TRANSITION', 'Credits can be added once the plan is active.');
+  // The same amount again: the order that is waiting, not a second one
+  const id = now.order?.credits === credits ? now.order.id : (await addCredits(a, businessId, { credits, free: false })).order!.id;
+  return prisma.order.findUniqueOrThrow({ where: { id } });
+}
+
+/** Email the partner again about the same ask only after this long */
+const ASK_AGAIN_MS = DAY;
+
+/** A partner's client asks for credits: the partner gets an email and sees it on the business */
+export async function askPartner(businessId: string, credits: number, by: string) {
+  const b = await prisma.business.findUnique({ where: { id: businessId }, select: { name: true, partner: { select: { name: true, contactName: true, email: true } }, subscription: { select: { status: true } }, aiCreditAsk: true } });
+  if (!b) throw new AppError('NOT_FOUND', 'Business not found.');
+  if (!b.partner) throw new AppError('INVALID_TRANSITION', 'AHEAD bills this business directly. Buy the credits instead.');
+  if (!running(b.subscription?.status)) throw new AppError('INVALID_TRANSITION', 'Credits can be added once the plan is active.');
+  const before = b.aiCreditAsk;
+  if (before && before.credits === credits && Date.now() - before.askedAt.getTime() < ASK_AGAIN_MS) return ownerCredits(businessId);
+  await prisma.aiCreditAsk.upsert({ where: { businessId }, create: { businessId, credits, askedBy: by }, update: { credits, askedBy: by, askedAt: new Date() } });
+  await audit({ action: 'ai.credits.asked', entity: 'business', entityId: businessId, after: { credits, by } });
+  const n = credits.toLocaleString('en-IN');
+  await sendEmail(b.partner.email, `${b.name} asked for ${n} AI credits`, `Hi ${b.partner.contactName},\n\n${by} at ${b.name} asked for ${n} extra AI credits.\n\nOpen the business and choose + Credits to add them:\n${new URL(`/businesses/${businessId}`, env.CONSOLE_WEB_URL)}\n\nAHEAD`).catch((e) => console.error(`[ai] ask email for ${businessId}:`, e instanceof Error ? e.message : e));
+  return ownerCredits(businessId);
 }
